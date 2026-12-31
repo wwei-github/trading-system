@@ -1,0 +1,31 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 11 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck:web
+      - run: pnpm build:web
+  server:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: trading, POSTGRES_PASSWORD: trading, POSTGRES_DB: trading }
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U trading" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: cd apps/server && uv sync --frozen
+      - run: cd apps/server && uv run alembic upgrade head
+        env: { TRADING_DATABASE_URL: "postgresql+psycopg://trading:trading@127.0.0.1:55432/trading" }
+      - run: cd apps/server && uv run pytest
+        env: { TRADING_DATABASE_URL: "postgresql+psycopg://trading:trading@127.0.0.1:55432/trading" }

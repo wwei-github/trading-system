@@ -1,0 +1,12 @@
+{
+  "name": "trading-system",
+  "private": true,
+  "scripts": {
+    "dev:web": "pnpm --filter @trading/web dev",
+    "build:web": "pnpm --filter @trading/web build",
+    "test:web": "pnpm --filter @trading/web test",
+    "typecheck:web": "pnpm --filter @trading/web typecheck",
+    "dev:server": "cd apps/server && uv run uvicorn trading.entrypoints.api:app --reload --port 8000",
+    "test:server": "cd apps/server && uv run pytest"
+  }
+}
