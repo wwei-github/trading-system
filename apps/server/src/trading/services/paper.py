@@ -57,6 +57,7 @@ def _alert(
     resource_id: str,
     message: str,
     payload: dict[str, Any] | None = None,
+    environment: str = "PAPER",
 ) -> Alert:
     existing = db.execute(
         select(Alert).where(Alert.market == market, Alert.alert_key == alert_key, Alert.status.in_(["ACTIVE", "ACKED"]))
@@ -67,7 +68,7 @@ def _alert(
         existing.last_seen_at = now
         existing.message = message
         existing.timeline = [*(existing.timeline or []), {"at": now.isoformat(), "event": "occurred", "count": existing.count}]
-        emit_event(db, event_type="risk.alert", market=market, resource_id=existing.id, payload={"alert_type": alert_type, "severity": severity, "message": message, "count": existing.count}, environment="PAPER", account_id=account_id)
+        emit_event(db, event_type="risk.alert", market=market, resource_id=existing.id, payload={"alert_type": alert_type, "severity": severity, "message": message, "count": existing.count}, environment=environment, account_id=account_id)
         db.flush()
         return existing
     alert = Alert(
@@ -88,7 +89,7 @@ def _alert(
     )
     db.add(alert)
     db.flush()
-    emit_event(db, event_type="risk.alert", market=market, resource_id=alert.id, payload={"alert_type": alert_type, "severity": severity, "message": message}, environment="PAPER", account_id=account_id)
+    emit_event(db, event_type="risk.alert", market=market, resource_id=alert.id, payload={"alert_type": alert_type, "severity": severity, "message": message}, environment=environment, account_id=account_id)
     return alert
 
 
@@ -336,6 +337,8 @@ def request_repair(db: Session, *, feed: FeedConnection, payload: dict[str, Any]
 
 
 def create_deployment(db: Session, *, market: str, account: Account, payload: dict[str, Any], user: Any) -> Deployment:
+    if account.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器只处理模拟账户，实盘需使用独立准入流程")
     instruments = payload.get("instruments") or []
     if not instruments:
         raise AppError(422, "VALIDATION_ERROR", "必须指定标的池")
@@ -413,7 +416,11 @@ def run_prechecks(db: Session, *, market: str, account: Account, instruments: li
 
 
 def start_deployment(db: Session, *, dep: Deployment, user: Any) -> Deployment:
+    if dep.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器不能启动实盘部署")
     account = db.get(Account, dep.account_id)
+    if account is None or account.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟部署必须绑定模拟账户")
     checks = run_prechecks(db, market=dep.market, account=account, instruments=dep.instruments)
     dep.checks = checks
     if not checks["passed"]:
@@ -431,6 +438,8 @@ def start_deployment(db: Session, *, dep: Deployment, user: Any) -> Deployment:
 
 def rollback_deployment(db: Session, *, dep: Deployment, user: Any) -> Deployment:
     """回滚只影响新计划，已有持仓按原版本退出。"""
+    if dep.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器不能回滚实盘部署")
     dep.status = "STOPPED"
     dep.version += 1
     new_dep = Deployment(
@@ -469,6 +478,10 @@ def deployment_out(dep: Deployment) -> dict[str, Any]:
         "checks": dep.checks,
         "checkpoint": dep.checkpoint,
         "started_at": dep.started_at.isoformat() if dep.started_at else None,
+        "environment": dep.environment,
+        "connection_id": dep.connection_id,
+        "limits_version": dep.limits_version,
+        "approval": dep.approval,
     }
 
 
@@ -502,6 +515,8 @@ def create_plan_order(
     decision_id: str | None = None,
 ) -> Order:
     """先持久化发送意图（SUBMITTING + 稳定客户订单号），再进入撮合。"""
+    if account.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器不能为实盘账户创建计划")
     client_order_id = f"ts-{account.id[:8]}-{new_id('c')}"
     order = Order(
         id=new_id("ord"),
@@ -519,6 +534,7 @@ def create_plan_order(
         status="SUBMITTING",
         client_order_id=client_order_id,
         detail={"target_price": str(target_price) if target_price is not None else None},
+        environment="PAPER",
     )
     db.add(order)
     db.flush()
@@ -527,6 +543,8 @@ def create_plan_order(
 
 def execute_order(db: Session, *, order: Order, fill_ratio: float = 1.0, user: Any | None = None, venue_fill_id: str | None = None) -> Order:
     """模拟撮合：去重成交、单事务更新仓位/账本/预留/事件。"""
+    if order.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器拒绝处理实盘委托，禁止跨环境转发")
     late_fill = False
     if order.status == "CANCELLED" and venue_fill_id and order.filled_quantity < order.quantity:
         # 撤单前已发生、回报迟到的成交仍入账，但不再改变已撤状态
@@ -727,6 +745,8 @@ def mark_order_unknown(db: Session, *, order: Order) -> Order:
 
 
 def cancel_order(db: Session, *, order: Order, user: Any | None, reason: str = "manual") -> Order:
+    if order.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器不能撤销实盘委托")
     if order.status in ("FILLED", "CANCELLED", "REJECTED", "EXPIRED"):
         return order
     if order.status in ("WORKING", "PARTIAL"):
@@ -745,6 +765,8 @@ def cancel_order(db: Session, *, order: Order, user: Any | None, reason: str = "
 
 def apply_stop_trigger(db: Session, *, position: Position, price: Decimal, reason: str = "STOP", user: Any | None = None) -> dict[str, Any]:
     """止损/目标/退出触发：A 股当日不可卖时保留仓位并记录 EXIT_BLOCKED。"""
+    if position.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟执行器不能处理实盘持仓，需走实盘只减风险流程")
     if position.quantity <= 0:
         return {"status": "NO_POSITION"}
     account = db.get(Account, position.account_id)
@@ -784,7 +806,12 @@ def retry_blocked_exits(db: Session, *, account: Account, now: datetime | None =
                 pos.available_quantity = pos.quantity
                 pos.frozen_quantity = Decimal(0)
                 price = pos.stop_price or pos.avg_cost
-                res = apply_stop_trigger(db, position=pos, price=price, reason="STOP_BLOCKED_RETRY")
+                if account.environment == "LIVE":
+                    from . import live as live_service
+
+                    res = live_service.apply_live_exit(db, position=pos, price=price, reason="STOP_BLOCKED_RETRY")
+                else:
+                    res = apply_stop_trigger(db, position=pos, price=price, reason="STOP_BLOCKED_RETRY")
                 if res["status"] != "EXIT_BLOCKED":
                     resolve_alert(db, market=pos.market, alert_key=f"{pos.market}:{account.id}:{pos.instrument_id}:exit_blocked", evidence="exit executed")
                     count += 1
@@ -804,8 +831,8 @@ def _has_unresolved_diff(db: Session, account_id: str) -> bool:
 
 
 def _account_snapshot(db: Session, account: Account) -> dict[str, Any]:
-    positions = list(db.execute(select(Position).where(Position.account_id == account.id, Position.status != "FLAT")).scalars())
-    orders = list(db.execute(select(Order).where(Order.account_id == account.id, Order.status.in_(["WORKING", "PARTIAL", "UNKNOWN", "SUBMITTING"])).order_by(Order.created_at)).scalars())
+    positions = list(db.execute(select(Position).where(Position.account_id == account.id, Position.environment == account.environment, Position.status != "FLAT")).scalars())
+    orders = list(db.execute(select(Order).where(Order.account_id == account.id, Order.environment == account.environment, Order.status.in_(["WORKING", "PARTIAL", "UNKNOWN", "SUBMITTING"])).order_by(Order.created_at)).scalars())
     return {
         "cash": str(account_cash(db, account)),
         "positions": [{"instrument_id": p.instrument_id, "quantity": str(p.quantity), "available": str(p.available_quantity), "stop": str(p.stop_price) if p.stop_price else None} for p in positions],
@@ -813,12 +840,12 @@ def _account_snapshot(db: Session, account: Account) -> dict[str, Any]:
     }
 
 
-def reconcile(db: Session, *, account: Account, trigger: str = "manual", user: Any | None = None, external: dict[str, Any] | None = None) -> Reconciliation:
+def reconcile(db: Session, *, account: Account, trigger: str = "manual", user: Any | None = None, external: dict[str, Any] | None = None, venue_snapshot: dict[str, Any] | None = None) -> Reconciliation:
     """核对资金、持仓、挂单与成交。external 模拟执行端回报，缺省视为一致。"""
     before = _account_snapshot(db, account)
     diffs: list[dict[str, Any]] = []
     # 1) 状态未知订单：按客户订单号与成交记录核对
-    unknown_orders = list(db.execute(select(Order).where(Order.account_id == account.id, Order.status == "UNKNOWN")).scalars())
+    unknown_orders = list(db.execute(select(Order).where(Order.account_id == account.id, Order.environment == account.environment, Order.status == "UNKNOWN")).scalars())
     for order in unknown_orders:
         fills = list(db.execute(select(Fill).where(Fill.order_id == order.id)).scalars())
         filled = sum((f.quantity for f in fills), Decimal(0))
@@ -857,11 +884,12 @@ def reconcile(db: Session, *, account: Account, trigger: str = "manual", user: A
         snapshot_after=after,
         resolved=not diffs,
         created_by=user.id if user else None,
+        venue_snapshot=venue_snapshot or {},
     )
     db.add(rec)
     db.flush()
     if diffs:
-        _alert(db, market=account.market, account_id=account.id, alert_key=f"{account.market}:{account.id}:reconcile", alert_type="RECONCILIATION_DIFF", severity="CRITICAL", resource_type="reconciliation", resource_id=rec.id, message="对账发现差异，已冻结新增风险")
+        _alert(db, market=account.market, account_id=account.id, alert_key=f"{account.market}:{account.id}:reconcile", alert_type="RECONCILIATION_DIFF", severity="CRITICAL", resource_type="reconciliation", resource_id=rec.id, message="对账发现差异，已冻结新增风险", environment=account.environment)
     else:
         resolve_alert(db, market=account.market, alert_key=f"{account.market}:{account.id}:reconcile", evidence="matched")
     if user is not None:
@@ -895,6 +923,8 @@ def pause_account(db: Session, *, account: Account, reason: str, user: Any, requ
 
 
 def resume_account(db: Session, *, account: Account, user: Any, request_id: str = "") -> Account:
+    if account.environment != "PAPER":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "实盘账户恢复需二次认证并走实盘准入流程")
     checks = run_prechecks(db, market=account.market, account=account, instruments=[])
     if not checks["reconciled"] or not checks["feed_connected"]:
         raise AppError(409, "RESUME_BLOCKED", "恢复前检查未通过", {"checks": checks})
@@ -941,7 +971,7 @@ def overview(db: Session, *, market: str, user: Any, account_id: str | None = No
         }
     from ..models import Decision, Job
 
-    positions = list(db.execute(select(Position).where(Position.account_id == account.id, Position.status != "FLAT")).scalars())
+    positions = list(db.execute(select(Position).where(Position.account_id == account.id, Position.environment == account.environment, Position.status != "FLAT")).scalars())
     alerts = list(db.execute(select(Alert).where(Alert.market == market, Alert.account_id.in_([account.id, None]), Alert.status.in_(["ACTIVE", "ACKED"]))).scalars())
     recent_decisions = list(db.execute(select(Decision).where(Decision.market == market).order_by(Decision.id.desc()).limit(5)).scalars())
     jobs = list(db.execute(select(Job).where(Job.market == market)).scalars())
@@ -951,7 +981,8 @@ def overview(db: Session, *, market: str, user: Any, account_id: str | None = No
     risk_used = sum((p.quantity * (p.stop_price or p.avg_cost) for p in positions), Decimal(0))
     return {
         "market": market,
-        "mode": "PAPER",
+        "mode": "LIVE" if account.environment == "LIVE" else "PAPER",
+        "environment": account.environment,
         "as_of": as_of.isoformat(),
         "freshness": {
             "feed_status": feed.status,
@@ -961,6 +992,7 @@ def overview(db: Session, *, market: str, user: Any, account_id: str | None = No
         "account": {
             "id": account.id,
             "name": account.name,
+            "environment": account.environment,
             "currency": account.currency,
             "paused": account.paused,
             "pause_reason": account.pause_reason,

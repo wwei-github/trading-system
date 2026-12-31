@@ -1303,6 +1303,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/markets/{market}/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connections */
+        get: operations["list_connections_api_v1_markets__market__connections_get"];
+        put?: never;
+        /** Register Connection */
+        post: operations["register_connection_api_v1_markets__market__connections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/live-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Live Account */
+        post: operations["create_live_account_api_v1_markets__market__live_accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Connection */
+        get: operations["get_connection_api_v1_markets__market__connections__connection_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/connections/{connection_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify Connection */
+        post: operations["verify_connection_api_v1_markets__market__connections__connection_id__verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/connections/{connection_id}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connection Heartbeat
+         * @description 受控执行器心跳：失联后由预检与送单逻辑阻断新仓。
+         */
+        post: operations["connection_heartbeat_api_v1_markets__market__connections__connection_id__heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/connections/{connection_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Connection Status */
+        get: operations["connection_status_api_v1_markets__market__connections__connection_id__status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/markets/{market}/accounts/{account_id}/live-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Account Live Status */
+        get: operations["account_live_status_api_v1_markets__market__accounts__account_id__live_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1418,6 +1541,52 @@ export interface components {
              */
             source: string;
         };
+        /** ConnectionRequest */
+        ConnectionRequest: {
+            /** Account Id */
+            account_id: string;
+            /** Venue */
+            venue: string;
+            /** Product */
+            product: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Approved
+             * @default false
+             */
+            approved: boolean;
+            /** Approved Market */
+            approved_market?: string | null;
+            /** Approved Product */
+            approved_product?: string | null;
+            /** Approved Account */
+            approved_account?: string | null;
+            /** Authorized From */
+            authorized_from?: string | null;
+            /** Authorized Until */
+            authorized_until?: string | null;
+            /**
+             * Data Authorized
+             * @default false
+             */
+            data_authorized: boolean;
+            /** Data Authorized Until */
+            data_authorized_until?: string | null;
+            /** Compliance */
+            compliance?: {
+                [key: string]: unknown;
+            };
+            /** Credential Ref */
+            credential_ref?: string | null;
+            /** Capabilities */
+            capabilities?: string[];
+            /**
+             * Reauthenticate
+             * @default false
+             */
+            reauthenticate: boolean;
+        };
         /** DeploymentRequest */
         DeploymentRequest: {
             /** Account Id */
@@ -1432,6 +1601,33 @@ export interface components {
             } | null;
             /** Effective At */
             effective_at?: string | null;
+            /** Environment */
+            environment?: string | null;
+            /**
+             * Reauthenticate
+             * @default false
+             */
+            reauthenticate: boolean;
+            /** Confirmed Limits Version */
+            confirmed_limits_version?: number | null;
+            /** Confirmed Strategy Versions */
+            confirmed_strategy_versions?: {
+                [key: string]: string;
+            } | null;
+        };
+        /** DeploymentStartRequest */
+        DeploymentStartRequest: {
+            /**
+             * Reauthenticate
+             * @default false
+             */
+            reauthenticate: boolean;
+            /** Confirmed Limits Version */
+            confirmed_limits_version?: number | null;
+            /** Confirmed Strategy Versions */
+            confirmed_strategy_versions?: {
+                [key: string]: string;
+            } | null;
         };
         /** ExitRequest */
         ExitRequest: {
@@ -1521,6 +1717,14 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HeartbeatRequest */
+        HeartbeatRequest: {
+            /**
+             * Connected
+             * @default true
+             */
+            connected: boolean;
+        };
         /** InitAdminRequest */
         InitAdminRequest: {
             /** Username */
@@ -1548,6 +1752,27 @@ export interface components {
              * @default
              */
             reason: string;
+            /**
+             * Reauthenticate
+             * @default false
+             */
+            reauthenticate: boolean;
+        };
+        /** LiveAccountRequest */
+        LiveAccountRequest: {
+            /** Name */
+            name: string;
+            /**
+             * Initial Cash
+             * @default 0
+             */
+            initial_cash: string;
+            /** Currency */
+            currency?: string | null;
+            /** Limits */
+            limits?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Reauthenticate
              * @default false
@@ -1608,6 +1833,8 @@ export interface components {
             limits?: {
                 [key: string]: unknown;
             } | null;
+            /** Environment */
+            environment?: string | null;
         };
         /** PauseRequest */
         PauseRequest: {
@@ -1645,6 +1872,20 @@ export interface components {
         ResolveRequest: {
             /** Note */
             note: string;
+        };
+        /** ResumeRequest */
+        ResumeRequest: {
+            /**
+             * Reauthenticate
+             * @default false
+             */
+            reauthenticate: boolean;
+            /** Confirmed Limits Version */
+            confirmed_limits_version?: number | null;
+            /** Confirmed Strategy Versions */
+            confirmed_strategy_versions?: {
+                [key: string]: string;
+            } | null;
         };
         /** RiskPreviewBody */
         RiskPreviewBody: {
@@ -3827,7 +4068,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeploymentStartRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4475,7 +4720,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResumeRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4969,6 +5218,287 @@ export interface operations {
                 "application/json": components["schemas"]["PreferencePayload"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_connections_api_v1_markets__market__connections_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_connection_api_v1_markets__market__connections_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_live_account_api_v1_markets__market__live_accounts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_connection_api_v1_markets__market__connections__connection_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_connection_api_v1_markets__market__connections__connection_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connection_heartbeat_api_v1_markets__market__connections__connection_id__heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["HeartbeatRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connection_status_api_v1_markets__market__connections__connection_id__status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    account_live_status_api_v1_markets__market__accounts__account_id__live_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

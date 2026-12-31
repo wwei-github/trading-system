@@ -44,12 +44,17 @@ from ...services.instruments import find_instrument, seed_instruments
 router = APIRouter(prefix="/api/v1/markets/{market}", tags=["paper"])
 
 
-def _account_or_404(db: Session, market: str, account_id: str, auth: AuthContext | None = None) -> Account:
+def _account_or_404(db: Session, market: str, account_id: str, auth: AuthContext | None = None, environment: str | None = None) -> Account:
     acc = db.get(Account, account_id)
     if acc is None or acc.market != market:
         raise AppError(404, "NOT_FOUND", "账户不存在")
     if auth is not None and auth.user.role != "admin" and account_id not in (auth.user.account_ids or []):
         raise AppError(403, "ACCOUNT_FORBIDDEN", "无权访问该账户", {"account_id": account_id})
+    if environment is not None:
+        if environment == "LIVE" and acc.environment != "LIVE":
+            raise AppError(409, "ENVIRONMENT_ISOLATION", "实盘环境只能访问实盘账户", {"account_id": account_id})
+        if environment in ("PAPER", "BACKTEST") and acc.environment == "LIVE":
+            raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟环境不能访问实盘账户，请切换到实盘环境", {"account_id": account_id})
     return acc
 
 
@@ -73,6 +78,8 @@ def _order_out(o: Order) -> dict[str, Any]:
         "reason": o.reason,
         "version": o.version,
         "detail": o.detail,
+        "environment": o.environment,
+        "connection_id": o.connection_id,
         "created_at": o.created_at.isoformat(),
         "updated_at": o.updated_at.isoformat(),
     }
@@ -89,6 +96,7 @@ def _fill_out(f: Fill) -> dict[str, Any]:
         "fee": str(f.fee),
         "fee_currency": f.fee_currency,
         "occurred_at": f.occurred_at.isoformat(),
+        "environment": f.environment,
     }
 
 
@@ -129,6 +137,7 @@ def _position_out(db: Session, p: Position) -> dict[str, Any]:
         "exit_block_reason": p.exit_block_reason,
         "exit_blocked_since": p.exit_blocked_since.isoformat() if p.exit_blocked_since else None,
         "version": p.version,
+        "environment": p.environment,
     }
 
 
@@ -142,6 +151,7 @@ class PaperAccountRequest(BaseModel):
     initial_cash: str = "100000.00"
     currency: str | None = None
     limits: dict[str, Any] | None = None
+    environment: str | None = None
 
 
 @router.post("/paper-accounts")
@@ -157,6 +167,8 @@ def create_paper_account(
 
     if not has_permission(auth.user.role, "manage_account"):
         raise AppError(403, "FORBIDDEN", "没有创建模拟账户的权限")
+    if ctx.environment == "LIVE" or payload.environment == "LIVE":
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "模拟环境不能创建实盘账户，实盘账户需独立审批")
     existing, scope = check_idempotency(db, request=request, auth=auth, market=market, resource="paper-accounts", operation="create", payload=payload.model_dump())
     if existing is not None:
         return replay_response(existing)
@@ -179,7 +191,7 @@ def get_limits(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
     return {"account_id": account.id, "limits": account.limits, "version": account.limits_version}
 
 
@@ -200,7 +212,7 @@ def put_limits(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
     paper_service.update_limits(db, account=account, payload=payload.model_dump(), user=auth.user, request_id=getattr(request.state, "request_id", ""))
     return {"account_id": account.id, "limits": account.limits, "version": account.limits_version}
 
@@ -275,6 +287,10 @@ class DeploymentRequest(BaseModel):
     instruments: list[str] = Field(default_factory=list)
     strategy_versions: dict[str, str] | None = None
     effective_at: str | None = None
+    environment: str | None = None
+    reauthenticate: bool = False
+    confirmed_limits_version: int | None = None
+    confirmed_strategy_versions: dict[str, str] | None = None
 
 
 @router.get("/deployments")
@@ -286,6 +302,10 @@ def list_deployments(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     stmt = select(Deployment).where(Deployment.market == market)
+    if ctx.environment == "LIVE":
+        stmt = stmt.where(Deployment.environment == "LIVE")
+    else:
+        stmt = stmt.where(Deployment.environment != "LIVE")
     if account_id:
         stmt = stmt.where(Deployment.account_id == account_id)
     rows = list(db.execute(stmt.order_by(Deployment.created_at.desc())).scalars())
@@ -301,7 +321,10 @@ def create_deployment(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, payload.account_id, auth)
+    # 模拟环境无法通过请求参数启用实盘，反之亦然
+    if payload.environment and payload.environment.upper() != ctx.environment:
+        raise AppError(409, "ENVIRONMENT_ISOLATION", "请求环境与当前环境不一致，禁止跨环境启用实盘", {"requested": payload.environment, "current": ctx.environment})
+    account = _account_or_404(db, market, payload.account_id, auth, ctx.environment)
     seed_instruments(db, market)
     # 将标的引用（代码/别名）解析为永久 ID
     instruments = []
@@ -310,8 +333,47 @@ def create_deployment(
         if inst is None:
             raise AppError(422, "INSTRUMENT_NOT_FOUND", f"找不到标的 {ref}")
         instruments.append(inst.id)
-    dep = paper_service.create_deployment(db, market=market, account=account, payload={**payload.model_dump(), "instruments": instruments}, user=auth.user)
+    data = {**payload.model_dump(), "instruments": instruments}
+    if account.environment == "LIVE" or ctx.environment == "LIVE":
+        from ...services import live as live_service
+
+        if account.environment != "LIVE":
+            raise AppError(409, "ENVIRONMENT_ISOLATION", "实盘部署必须绑定实盘账户")
+        if payload.strategy_versions is None:
+            from ...services.strategy_versions import ensure_default_versions
+
+            defaults = ensure_default_versions(db, market)
+            strategy_versions = {"A": defaults[0].id, "B": defaults[1].id, "PORTFOLIO": defaults[2].id}
+        else:
+            strategy_versions = payload.strategy_versions
+            from ...models import StrategyVersion
+
+            for key in ("A", "B"):
+                ref = strategy_versions.get(key)
+                if ref:
+                    sv = db.get(StrategyVersion, ref)
+                    if sv is None or sv.market != market or sv.status != "FROZEN":
+                        raise AppError(422, "INVALID_STRATEGY_VERSION", f"{key} 版本不存在或未冻结")
+        checks = live_service.create_live_deployment_checks(db, account=account, instruments=instruments)
+        dep = live_service.create_live_deployment(
+            db,
+            account=account,
+            payload=data,
+            user=auth.user,
+            market=market,
+            instruments=instruments,
+            strategy_versions=strategy_versions,
+            checks=checks,
+        )
+        return paper_service.deployment_out(dep)
+    dep = paper_service.create_deployment(db, market=market, account=account, payload=data, user=auth.user)
     return paper_service.deployment_out(dep)
+
+
+class DeploymentStartRequest(BaseModel):
+    reauthenticate: bool = False
+    confirmed_limits_version: int | None = None
+    confirmed_strategy_versions: dict[str, str] | None = None
 
 
 @router.post("/deployments/{deployment_id}/start")
@@ -319,6 +381,7 @@ def start_deployment(
     market: str,
     deployment_id: str,
     request: Request,
+    body: DeploymentStartRequest | None = None,
     auth: AuthContext = Depends(require_permission("manage_deployment")),
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
@@ -326,7 +389,14 @@ def start_deployment(
     dep = db.get(Deployment, deployment_id)
     if dep is None or dep.market != market:
         raise AppError(404, "NOT_FOUND", "部署不存在")
-    paper_service.start_deployment(db, dep=dep, user=auth.user)
+    if dep.environment == "LIVE":
+        from ...services import live as live_service
+
+        live_service.start_live_deployment(db, dep=dep, payload=(body.model_dump() if body else {}), user=auth.user, request_id=getattr(request.state, "request_id", ""))
+    else:
+        if ctx.environment == "LIVE":
+            raise AppError(409, "ENVIRONMENT_ISOLATION", "实盘环境不能启动模拟部署")
+        paper_service.start_deployment(db, dep=dep, user=auth.user)
     return paper_service.deployment_out(dep)
 
 
@@ -342,6 +412,11 @@ def rollback_deployment(
     dep = db.get(Deployment, deployment_id)
     if dep is None or dep.market != market:
         raise AppError(404, "NOT_FOUND", "部署不存在")
+    if dep.environment == "LIVE":
+        from ...services import live as live_service
+
+        live_service.stop_live_deployment(db, dep=dep, user=auth.user, request_id=getattr(request.state, "request_id", ""))
+        return paper_service.deployment_out(dep)
     new_dep = paper_service.rollback_deployment(db, dep=dep, user=auth.user)
     return paper_service.deployment_out(new_dep)
 
@@ -375,7 +450,7 @@ def create_order(
 ) -> dict[str, Any]:
     if not any(p in auth.permissions for p in ("manage_account", "manage_deployment", "run_backtest")):
         raise AppError(403, "FORBIDDEN", "没有提交模拟委托的权限")
-    account = _account_or_404(db, market, payload.account_id, auth)
+    account = _account_or_404(db, market, payload.account_id, auth, ctx.environment)
     seed_instruments(db, market)
     inst = find_instrument(db, market, payload.instrument)
     if inst is None:
@@ -394,6 +469,25 @@ def create_order(
         raise AppError(422, "INVALID_DECIMAL", "数量或价格格式非法")
     if qty <= 0 or price <= 0:
         raise AppError(422, "INVALID_ORDER", "数量和价格必须为正")
+    if account.environment == "LIVE":
+        from ...services import live as live_service
+
+        if dep is None and payload.side == "BUY":
+            raise AppError(409, "SINGLE_WRITER_REQUIRED", "实盘开仓必须绑定持有租约的运行中部署")
+        order = live_service.execute_live_order(
+            db,
+            account=account,
+            deployment=dep,
+            instrument=inst,
+            strategy=payload.strategy,
+            side=payload.side,
+            quantity=qty,
+            price=price,
+            stop_price=stop,
+            target_price=target,
+            user=auth.user,
+        )
+        return _order_out(order)
     order = paper_service.create_plan_order(db, account=account, deployment=dep, instrument=inst, strategy=payload.strategy, side=payload.side, quantity=qty, price=price, stop_price=stop, target_price=target)
     paper_service.execute_order(db, order=order, fill_ratio=payload.fill_ratio, user=auth.user)
     return _order_out(order)
@@ -412,8 +506,8 @@ def list_orders(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
-    stmt = select(Order).where(Order.market == market, Order.account_id == account.id)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
+    stmt = select(Order).where(Order.market == market, Order.account_id == account.id, Order.environment == account.environment)
     if status:
         stmt = stmt.where(Order.status == status)
     if strategy:
@@ -467,7 +561,12 @@ def cancel_order_endpoint(
     order = db.get(Order, order_id)
     if order is None or order.market != market:
         raise AppError(404, "NOT_FOUND", "委托不存在")
-    paper_service.cancel_order(db, order=order, user=auth.user)
+    if order.environment == "LIVE":
+        from ...services import live as live_service
+
+        live_service.cancel_live_order(db, order=order, user=auth.user)
+    else:
+        paper_service.cancel_order(db, order=order, user=auth.user)
     audit(db, actor_id=auth.user.id, actor_name=auth.user.username, action="order.cancel_requested", resource_type="order", resource_id=order.id, market=market, request_id=getattr(request.state, "request_id", ""))
     return _order_out(order)
 
@@ -506,8 +605,8 @@ def list_positions(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
-    rows = list(db.execute(select(Position).where(Position.account_id == account.id, Position.status != "FLAT")).scalars())
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
+    rows = list(db.execute(select(Position).where(Position.account_id == account.id, Position.environment == account.environment, Position.status != "FLAT")).scalars())
     return {"items": [_position_out(db, p) for p in rows], "next_cursor": None}
 
 
@@ -555,7 +654,12 @@ def trigger_exit(
     pos = db.get(Position, position_id)
     if pos is None or pos.market != market:
         raise AppError(404, "NOT_FOUND", "持仓不存在")
-    res = paper_service.apply_stop_trigger(db, position=pos, price=Decimal(body.price), reason=body.reason, user=auth.user)
+    if pos.environment == "LIVE":
+        from ...services import live as live_service
+
+        res = live_service.apply_live_exit(db, position=pos, price=Decimal(body.price), reason=body.reason, user=auth.user)
+    else:
+        res = paper_service.apply_stop_trigger(db, position=pos, price=Decimal(body.price), reason=body.reason, user=auth.user)
     return {"position": _position_out(db, pos), "result": res}
 
 
@@ -578,7 +682,12 @@ def request_exit(
     if pos is None or pos.market != market:
         raise AppError(404, "NOT_FOUND", "持仓不存在")
     price = Decimal(body.price) if body and body.price else (pos.stop_price or pos.avg_cost)
-    res = paper_service.apply_stop_trigger(db, position=pos, price=price, reason=(body.reason if body else "MANUAL"), user=auth.user)
+    if pos.environment == "LIVE":
+        from ...services import live as live_service
+
+        res = live_service.apply_live_exit(db, position=pos, price=price, reason=(body.reason if body else "MANUAL"), user=auth.user)
+    else:
+        res = paper_service.apply_stop_trigger(db, position=pos, price=price, reason=(body.reason if body else "MANUAL"), user=auth.user)
     audit(db, actor_id=auth.user.id, actor_name=auth.user.username, action="position.exit_requested", resource_type="position", resource_id=pos.id, market=market, request_id=getattr(request.state, "request_id", ""), after=res)
     return {"position": _position_out(db, pos), "result": res}
 
@@ -592,7 +701,7 @@ def account_ledger(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
     rows = list(db.execute(select(LedgerEntry).where(LedgerEntry.account_id == account.id).order_by(LedgerEntry.id.desc()).limit(limit)).scalars())
     return {
         "account_id": account.id,
@@ -628,7 +737,7 @@ def list_reconciliations(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
     rows = list(db.execute(select(Reconciliation).where(Reconciliation.account_id == account.id).order_by(Reconciliation.created_at.desc()).limit(100)).scalars())
     return {"items": [_rec_out(r) for r in rows], "next_cursor": None}
 
@@ -644,6 +753,7 @@ def _rec_out(r: Reconciliation) -> dict[str, Any]:
         "snapshot_after": r.snapshot_after,
         "resolved": r.resolved,
         "resolution_note": r.resolution_note,
+        "venue_snapshot": r.venue_snapshot,
         "created_at": r.created_at.isoformat(),
     }
 
@@ -663,8 +773,19 @@ def run_reconciliation(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
-    rec = paper_service.reconcile(db, account=account, trigger=(body.trigger if body else "manual"), user=auth.user, external=(body.external if body else None))
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
+    external = body.external if body else None
+    venue_snapshot = None
+    if account.environment == "LIVE":
+        from ...services import live as live_service
+
+        live_external, live_snapshot = live_service.venue_snapshot_for_account(db, account=account)
+        if live_external is not None:
+            external = live_external
+            venue_snapshot = live_snapshot
+        elif external is None:
+            raise AppError(409, "CONNECTION_MISSING", "实盘账户缺少已验证连接，无法获取场所快照")
+    rec = paper_service.reconcile(db, account=account, trigger=(body.trigger if body else "manual"), user=auth.user, external=external, venue_snapshot=venue_snapshot)
     return _rec_out(rec)
 
 
@@ -724,11 +845,17 @@ def pause_account(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
     paper_service.pause_account(db, account=account, reason=(body.reason if body else "manual"), user=auth.user, request_id=getattr(request.state, "request_id", ""))
     from .market import account_out
 
     return account_out(account).model_dump()
+
+
+class ResumeRequest(BaseModel):
+    reauthenticate: bool = False
+    confirmed_limits_version: int | None = None
+    confirmed_strategy_versions: dict[str, str] | None = None
 
 
 @router.post("/accounts/{account_id}/resume")
@@ -736,12 +863,18 @@ def resume_account(
     market: str,
     account_id: str,
     request: Request,
+    body: ResumeRequest | None = None,
     auth: AuthContext = Depends(require_permission("pause_resume")),
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    account = _account_or_404(db, market, account_id, auth)
-    paper_service.resume_account(db, account=account, user=auth.user, request_id=getattr(request.state, "request_id", ""))
+    account = _account_or_404(db, market, account_id, auth, ctx.environment)
+    if account.environment == "LIVE":
+        from ...services import live as live_service
+
+        live_service.resume_live_account(db, account=account, payload=(body.model_dump() if body else {}), user=auth.user, request_id=getattr(request.state, "request_id", ""))
+    else:
+        paper_service.resume_account(db, account=account, user=auth.user, request_id=getattr(request.state, "request_id", ""))
     from .market import account_out
 
     return account_out(account).model_dump()

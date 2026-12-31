@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     events_retention: int = 5000
     job_lease_seconds: int = 60
     live_enabled: bool = False
+    live_credential_dir: Path = Path(os.environ.get("TRADING_LIVE_CREDENTIAL_DIR", "/run/secrets/trading-live"))
+    live_heartbeat_max_age_seconds: int = 60
+    live_writer_lease_seconds: int = 30
     allow_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     service_name: str = "api"
 

@@ -501,6 +501,11 @@ class Deployment(Base, TimestampMixin):
     checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # M5：环境隔离、连接引用、限额版本与审批信息
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="PAPER")
+    connection_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    limits_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    approval: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class Order(Base, TimestampMixin):
@@ -531,6 +536,9 @@ class Order(Base, TimestampMixin):
     reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # M5：环境与连接隔离（模拟订单不得跨环境转发）
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="PAPER")
+    connection_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
 class Fill(Base, TimestampMixin):
@@ -548,6 +556,7 @@ class Fill(Base, TimestampMixin):
     fee: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
     fee_currency: Mapped[str] = mapped_column(String(10), nullable=False, default="")
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="PAPER")
 
 
 class Position(Base, TimestampMixin):
@@ -595,6 +604,8 @@ class Reconciliation(Base, TimestampMixin):
     resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     resolution_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # M5：只读核账的场所快照（余额、挂单、成交流）
+    venue_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class Alert(Base, TimestampMixin):
@@ -674,3 +685,58 @@ class RecentView(Base, TimestampMixin):
     market: Mapped[str] = mapped_column(String(10), nullable=False)
     instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
     viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+# ============================================================
+# M5：真实通道准入、只读核账与受控实盘执行（F36–F37）
+# ============================================================
+
+
+class LiveConnection(Base, TimestampMixin):
+    """真实通道连接记录。只保存凭据引用与指纹，不保存密钥；默认关闭。"""
+
+    __tablename__ = "live_connections"
+    __table_args__ = (
+        UniqueConstraint("market", "account_id", name="uq_live_connection_account"),
+        Index("ix_live_connection_status", "market", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("conn"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="LIVE")
+    venue: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    product: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="CLOSED")
+    # CLOSED / READ_ONLY_VERIFIED / TRADE_VERIFIED / REJECTED / SUSPENDED
+    approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    approved_market: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    approved_product: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    approved_account: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    approved_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    authorized_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    authorized_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data_authorized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    data_authorized_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    compliance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # 凭据元数据：只保存引用、范围与指纹，绝不保存密钥
+    credential_ref: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    credential_scope: Mapped[str | None] = mapped_column(String(20), nullable=True)  # read_only / trade
+    credential_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    credential_account_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    withdrawal_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    capabilities: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    verification: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    acceptance: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    rejection_reasons: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_verified_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # 受控执行器状态：失联阻断与单写者租约
+    connected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    writer_deployment_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    writer_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    writer_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

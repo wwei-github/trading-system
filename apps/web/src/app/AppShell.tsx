@@ -101,13 +101,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <option value="PAPER">模拟</option>
           <option value="LIVE">实盘</option>
         </select>
+        {environment === "LIVE" && <Badge tone="destructive">实盘环境</Badge>}
         <select
           aria-label="账户"
           className="h-7 max-w-40 rounded border border-[var(--border)] bg-transparent px-1 text-xs"
           value={accountId ?? ""}
           onChange={(e) => setAccountId(e.target.value || null)}
         >
-          <option value="">无账户</option>
+          <option value="">{environment === "LIVE" ? "无实盘账户" : "无账户"}</option>
           {accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name} ({a.currency})

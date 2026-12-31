@@ -2,6 +2,7 @@ import { useMarket } from "@/app/market-context";
 import { MARKET_CONFIG } from "@/markets/config";
 import { StrategySettings, RiskPreviewPanel } from "@/features/StrategySettings";
 import { DeploymentPanel, FeedPanel, PaperAccountPanel, ReconcilePanel } from "@/features/PaperPanels";
+import { LiveConnectionPanel, LiveDeploymentPanel } from "@/features/LivePanels";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 
 export function SettingsPage() {
@@ -14,6 +15,8 @@ export function SettingsPage() {
         <p className="text-sm text-[var(--muted-fg)]">策略版本、风险参数与操作记录均按市场隔离。</p>
       </div>
       <StrategySettings />
+      <LiveConnectionPanel />
+      <LiveDeploymentPanel />
       <PaperAccountPanel />
       <FeedPanel />
       <DeploymentPanel />

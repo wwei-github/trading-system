@@ -462,6 +462,10 @@ export interface Deployment {
   rollback_of: string | null;
   checks: Record<string, boolean>;
   started_at: string | null;
+  environment?: string;
+  connection_id?: string | null;
+  limits_version?: number | null;
+  approval?: Record<string, any>;
 }
 
 export const DEPLOYMENT_STATUS_LABEL: Record<string, string> = {

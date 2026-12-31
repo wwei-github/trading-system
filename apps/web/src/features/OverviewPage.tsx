@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, Empty, Skeleton } from "@/components/ui/primitives";
 import { FeedPanel, FEED_STATUS_LABEL, feedStatusTone } from "@/features/PaperPanels";
+import { LiveEnvironmentBanner } from "@/features/LivePanels";
 
 interface OverviewSection {
   available: boolean;
@@ -132,6 +133,8 @@ export function OverviewPage() {
           </span>
         )}
       </div>
+
+      <LiveEnvironmentBanner />
 
       {data.mode === "RESEARCH" ? (
         <>

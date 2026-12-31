@@ -30,6 +30,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "manage_deployment",
         "manage_user",
         "manage_limits",
+        "manage_live",
     },
 }
 

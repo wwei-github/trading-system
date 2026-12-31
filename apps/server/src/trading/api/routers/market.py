@@ -61,11 +61,18 @@ def account_out(a: Account) -> AccountOut:
     )
 
 
-def authorized_accounts(db: Session, auth: AuthContext, market: str) -> list[Account]:
+def authorized_accounts(db: Session, auth: AuthContext, market: str, environment: str | None = None) -> list[Account]:
     stmt = select(Account).where(Account.market == market).order_by(Account.created_at)
     accounts = list(db.execute(stmt).scalars())
     allowed = set(auth.user.account_ids or [])
-    return [a for a in accounts if a.id in allowed or auth.user.role == "admin"]
+    accounts = [a for a in accounts if a.id in allowed or auth.user.role == "admin"]
+    if environment == "LIVE":
+        # 实盘环境只展示实盘账户
+        accounts = [a for a in accounts if a.environment == "LIVE"]
+    elif environment is not None:
+        # 回测/模拟环境不展示实盘账户，模拟账户不能通过参数切换到实盘
+        accounts = [a for a in accounts if a.environment != "LIVE"]
+    return accounts
 
 
 @router.get("/accounts", response_model=list[AccountOut])
@@ -75,7 +82,7 @@ def list_accounts(
     ctx: MarketContext = Depends(get_market_context),
     db: Session = Depends(get_db),
 ) -> list[AccountOut]:
-    return [account_out(a) for a in authorized_accounts(db, auth, market)]
+    return [account_out(a) for a in authorized_accounts(db, auth, market, ctx.environment)]
 
 
 @router.get("/snapshot")
@@ -86,7 +93,7 @@ def snapshot(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """返回获授权资源的快照与事件游标。"""
-    accounts = [account_out(a).model_dump() for a in authorized_accounts(db, auth, market)]
+    accounts = [account_out(a).model_dump() for a in authorized_accounts(db, auth, market, ctx.environment)]
     cursor = latest_event_id(db, market=market, environment=ctx.environment, account_id=ctx.account_id)
     return {
         "market": market,
