@@ -19,7 +19,9 @@ from ..models import (
     Bar,
     DatasetManifest,
     Decision,
+    Instrument,
     Job,
+    LedgerEntry,
     Run,
     StrategyVersion,
     TradePlan,
@@ -32,6 +34,7 @@ from ..strategies import b as strategy_b
 from ..strategies.engine import hit
 from ..strategies.indicators import trend_direction
 from .market_data import bar_tuples, load_bars
+from .replay import ReplayConfig, ReplayEngine
 
 SUPPORTED_STRATEGIES = {"A", "B", "AB", "B_FILTERED"}
 FILL_MODELS = {"NEXT_OPEN", "EXECUTABLE"}
@@ -149,9 +152,28 @@ def validate_request(db: Session, market: str, payload: dict[str, Any]) -> dict[
     if fill_model == "EXECUTABLE":
         warnings.append("当前样例仅支持次开盘近似，已按 NEXT_OPEN 执行")
         fill_model = "NEXT_OPEN"
-    strategy_versions = payload.get("strategy_versions") or default_strategy_versions(market)
-    b_mode = payload.get("b_mode") or "fixed"
-    b_branch = payload.get("b_branch") or "B0"
+    from .strategy_versions import ensure_default_versions
+
+    defaults = ensure_default_versions(db, market)
+    default_ids = {"A": defaults[0].id, "B": defaults[1].id, "PORTFOLIO": defaults[2].id}
+    supplied = payload.get("strategy_versions") or {}
+    strategy_versions = {}
+    for key in ("A", "B", "PORTFOLIO"):
+        ref = supplied.get(key)
+        if ref:
+            sv = db.get(StrategyVersion, ref)
+            if sv is None or sv.market != market or sv.status != "FROZEN":
+                raise AppError(422, "INVALID_STRATEGY_VERSION", f"策略版本不存在或未冻结：{key}", {"reference": ref})
+            strategy_versions[key] = ref
+        else:
+            strategy_versions[key] = default_ids[key]
+    # B 分支与退出方式来自版本参数（若未显式传入）
+    b_version = db.get(StrategyVersion, strategy_versions["B"])
+    b_params = b_version.params if b_version else {}
+    b_mode = payload.get("b_mode") or b_params.get("mode") or "fixed"
+    b_branch = payload.get("b_branch") or b_params.get("branch") or "B0"
+    if b_branch not in ("B0", "B1", "B2", "B3") or b_mode not in ("fixed", "trail"):
+        raise AppError(422, "INVALID_B_CONFIG", "B 的分支或退出方式不合法")
     return {
         "market": market,
         "dataset_id": ds.id,
@@ -167,7 +189,7 @@ def validate_request(db: Session, market: str, payload: dict[str, Any]) -> dict[
         "fill_model": fill_model,
         "seed": int(payload.get("seed", 42)),
         "strategy_versions": strategy_versions,
-        "portfolio_version": payload.get("portfolio_version") or "ab_v1",
+        "portfolio_version": payload.get("portfolio_version") or strategy_versions["PORTFOLIO"],
         "b_branch": b_branch,
         "b_mode": b_mode,
         "bar_count": len(bars),
@@ -259,10 +281,9 @@ def execute_run(db: Session, run_id: str, *, worker_generation: int = 1) -> Run:
     request = run.request
     market = run.market
     slow_tf = request["timeframes"]["slow"]
-    fast_tf = request["timeframes"]["fast"]
+    fast_tf = request["timeframes"].get("fast", slow_tf)
     strategies = request["strategies"]
     instrument_id = request["instrument_id"]
-    scale = 100
     run.status = "RUNNING"
     run.started_at = utcnow()
     run.heartbeat_at = utcnow()
@@ -274,256 +295,100 @@ def execute_run(db: Session, run_id: str, *, worker_generation: int = 1) -> Run:
     db.commit()
 
     bars = load_bars(db, dataset_id=request["dataset_id"], instrument_id=instrument_id, timeframe=slow_tf)
-    tuples = bar_tuples(bars, scale)
+    fast_bars: list[Bar] = []
+    if fast_tf and fast_tf != slow_tf:
+        fast_bars = load_bars(db, dataset_id=request["dataset_id"], instrument_id=instrument_id, timeframe=fast_tf)
+    inst = db.get(Instrument, instrument_id)
     cost = DEFAULT_COSTS[market]
-    fee_rate = Decimal(cost["fee_rate"])
-    min_fee = Decimal(cost["min_fee"])
-    slip = int(Decimal(cost["slippage"]) * scale)
-    lot_size = Decimal("100") if market == "cn" else Decimal("0.0001")
-    risk_profile = {"max_single_risk": "20000"}
-    cash = Decimal(request["initial_cash"])
-    position: dict[str, Any] | None = None
-    pending: dict[str, Any] | None = None
-    env = EnvironmentState()
-    decision_rows: list[Decision] = []
-    plan_rows: list[TradePlan] = []
-    events: list[dict[str, Any]] = []
-    closed_trades: list[dict[str, Any]] = []
-    seq = 0
-    total = len(tuples)
-    start_at = run.start_at
-    end_at = run.end_at
-    last_decisions: dict[int, tuple[Any, ...]] = {}
+    strategy_mode = _strategy_mode(strategies, request)
+    cfg = ReplayConfig(
+        market=market,
+        strategy_mode=strategy_mode,
+        initial_cash=Decimal(request["initial_cash"]),
+        fee_rate=Decimal(cost["fee_rate"]),
+        min_fee=Decimal(cost["min_fee"]),
+        slippage_ticks=int(Decimal(cost["slippage"]) * 100),
+        lot_size=Decimal("100") if market == "cn" else Decimal("0.0001"),
+        b_branch=request.get("b_branch", "B0"),
+        b_mode=request.get("b_mode", "fixed"),
+        efficiency_filter="B_FILTERED" in strategies,
+        allow_short=False,
+        start_at=run.start_at,
+        end_at=run.end_at,
+        seed=request.get("seed", 42),
+        intraday=slow_tf not in ("1d",),
+        instrument_rules=(inst.rules if inst else {}),
+    )
+    engine = ReplayEngine(cfg, bars, fast_bars, inst)
+    result = engine.run()
 
-    def add_event(kind: str, payload: dict[str, Any], occurred_at: datetime | None = None) -> None:
-        nonlocal seq
-        seq += 1
-        events.append({"seq": seq, "kind": kind, "payload": payload, "occurred_at": occurred_at})
-
-    def make_decision(close_at: datetime, result: ArbitrationResult, plan: dict[str, Any] | None, extra: dict[str, Any] | None = None) -> Decision:
-        evidence = {
-            "raw_signals": result.raw_signals,
-            "environment": env.state,
-            "environment_score": env.score,
-            "environment_efficiency": env.efficiency,
-            "close_at": close_at.isoformat(),
-            **(extra or {}),
-        }
-        dec = Decision(
-            id=new_id("dec"),
+    # 持久化决策与计划：ID 按运行重新生成，保证跨运行唯一
+    dec_id_map: dict[str, str] = {}
+    for dec in result.decisions:
+        close_at = _parse_dt(dec["close_at"])
+        new_dec_id = new_id("dec")
+        dec_id_map[dec["id"]] = new_dec_id
+        row = Decision(
+            id=new_dec_id,
             market=market,
             run_id=run.id,
             environment="BACKTEST",
             instrument_id=instrument_id,
             close_at=close_at,
             dataset_id=request["dataset_id"],
-            raw_signals=result.raw_signals,
-            regime=result.regime,
-            selected_strategy=result.selected,
-            stage=result.stage,
-            reason_code=result.reason_code,
-            plan_id=None,
-            evidence=evidence,
+            raw_signals=dec["raw_signals"],
+            regime=dec["regime"],
+            selected_strategy=dec["selected_strategy"],
+            stage=dec["stage"],
+            reason_code=dec["reason_code"],
+            plan_id=dec["plan_id"],
+            evidence=dec["evidence"],
             version=1,
         )
-        db.add(dec)
-        db.flush()
-        if plan is not None:
-            tp = TradePlan(
-                id=new_id("plan"),
+        db.add(row)
+    for plan in result.plans:
+        new_plan_id = new_id("plan")
+        new_decision_id = dec_id_map.get(plan["decision_id"], plan["decision_id"])
+        for row in db.new:
+            if isinstance(row, Decision) and row.id == new_decision_id:
+                row.plan_id = new_plan_id
+        db.add(
+            TradePlan(
+                id=new_plan_id,
                 market=market,
                 run_id=run.id,
-                decision_id=dec.id,
+                decision_id=new_decision_id,
                 instrument_id=instrument_id,
-                strategy=result.selected or "",
+                strategy=plan["strategy"],
                 direction="LONG",
-                quantity=plan["quantity"],
-                entry_price=plan["entry_price"],
-                stop_price=plan["stop_price"],
-                target_price=plan.get("target_price"),
-                status="FILLED",
-                detail=plan,
+                quantity=Decimal(plan["quantity"]),
+                entry_price=Decimal(plan["entry_price"]),
+                stop_price=Decimal(plan["stop_price"]),
+                target_price=Decimal(plan["target_price"]) if plan.get("target_price") is not None else None,
+                status=plan["status"],
+                detail={k: v for k, v in plan.items() if k not in ("id", "decision_id", "status")},
             )
-            db.add(tp)
-            db.flush()
-            dec.plan_id = tp.id
-            plan_rows.append(tp)
-            evidence["plan"] = plan
-        decision_rows.append(dec)
-        add_event("decision", {"decision_id": dec.id, "reason_code": dec.reason_code, "selected_strategy": dec.selected_strategy, "stage": dec.stage, "raw_signals": dec.raw_signals}, close_at)
-        return dec
+        )
+    db.flush()
 
-    for i, bar in enumerate(tuples):
-        o, h, l, c = bar
-        bar_row = bars[i]
-        close_at = bar_row.close_at
-        if run.cancel_requested or _cancel_requested(db, run.id):
-            run.status = "CANCELLED"
-            run.finished_at = utcnow()
-            run.version += 1
-            emit_event(db, event_type="run.progress", market=market, resource_id=run.id, payload={"status": "CANCELLED", "progress": float(run.progress)}, version=run.version)
-            db.commit()
-            return run
-
-        # 1. 开盘：执行待入场计划
-        if pending is not None:
-            q, pending = pending, None
-            e = o + q["d"] * slip
-            plan = strategy_a.enter(q, o, e)
-            if plan is not None and plan["stop"] > slip:
-                price_dec = Decimal(e) / scale
-                stop_dec = Decimal(plan["stop"]) / scale
-                qty = _plan_quantity(price_dec, stop_dec, cash, risk_profile, market, lot_size)
-                if qty > 0:
-                    notional = price_dec * qty
-                    fee = max(min_fee, notional * fee_rate)
-                    cash -= notional + fee
-                    position = {
-                        "d": q["d"],
-                        "strategy": q.get("strategy", "A"),
-                        "entry": i,
-                        "E": e,
-                        "stop": plan["stop"],
-                        "S0": plan["stop"],
-                        "tp": plan.get("tp"),
-                        "qty": qty,
-                        "fee_entry": fee,
-                        "entry_price": price_dec,
-                        "signal_at": q.get("signal_at", i - 1),
-                        "decision_id": q.get("decision_id"),
-                        "mode": q.get("mode", "fixed"),
-                        "P": q.get("P"),
-                        "active": q.get("active", False),
-                        "plan_id": q.get("plan_id"),
-                    }
-                    add_event("fill", {"side": "BUY", "price": str(price_dec), "quantity": str(qty), "fee": str(fee), "strategy": position["strategy"], "decision_id": position["decision_id"]}, close_at)
-            else:
-                add_event("rejected", {"reason": "PRICE_OUT_OF_RANGE", "signal_at": q.get("signal_at")}, close_at)
-
-        # 2. 持仓管理
-        if position is not None:
-            fill = hit(position, bar, slip)
-            if fill is None:
-                if position["strategy"] == "B":
-                    strategy_b.manage(tuples[: i + 1], position)
-                else:
-                    strategy_a.manage(tuples[: i + 1], position)
-            else:
-                why, x = fill
-                exit_price = Decimal(x) / scale
-                proceeds = exit_price * position["qty"]
-                fee_exit = max(min_fee, proceeds * fee_rate)
-                cash += proceeds - fee_exit
-                entry_price = position["entry_price"]
-                gross = (exit_price - entry_price) * position["qty"]
-                net = gross - position["fee_entry"] - fee_exit
-                risk_per_unit = abs(position["entry_price"] - Decimal(position["S0"]) / scale)
-                net_r = float(net / (risk_per_unit * position["qty"])) if risk_per_unit > 0 else None
-                trade = {
-                    "strategy": position["strategy"],
-                    "decision_id": position["decision_id"],
-                    "entry_at": bars[position["entry"]].close_at.isoformat(),
-                    "exit_at": close_at.isoformat(),
-                    "entry_price": str(entry_price),
-                    "exit_price": str(exit_price),
-                    "quantity": str(position["qty"]),
-                    "fee": str(position["fee_entry"] + fee_exit),
-                    "net": str(net),
-                    "net_r": net_r,
-                    "reason": why,
-                    "stop": str(Decimal(position["S0"]) / scale),
-                    "exit_bar": i,
-                }
-                closed_trades.append(trade)
-                add_event("exit", trade, close_at)
-                position = None
-
-        # 3. 收盘：环境与信号
-        if i >= 199 and slow_tf in ("1d", "4h", "1h"):
-            env = update_environment(env, tuples[: i + 1])
-        raw_a: RawSignal | None = None
-        raw_b: RawSignal | None = None
-        a_ctx: dict[str, Any] = {}
-        if "A" in strategies:
-            qa = strategy_a.signal(tuples[: i + 1], a_ctx)
-            if qa is not None:
-                raw_a = RawSignal(strategy="A", direction=qa["d"], confirmed=True, detail=qa)
-        if "B" in strategies or "B_FILTERED" in strategies:
-            # 系统 B 在快周期确认；慢周期按日线演示时，以当前根作为交易周期简化
-            b_ctx: dict[str, Any] = {}
-            qb = strategy_b.signal(tuples[: i + 1], b_ctx, branch=request.get("b_branch", "B0"), mode=request.get("b_mode", "fixed"))
-            if qb is not None:
-                raw_b = RawSignal(strategy="B", direction=qb["d"], confirmed=True, detail=qb)
-
-        occupied = position is not None or pending is not None
-        # 同刻裁决：只有存在候选信号或到达评价区间时记录决策
-        in_window = True
-        if start_at is not None and close_at < start_at:
-            in_window = False
-        if end_at is not None and close_at > end_at:
-            in_window = False
-        if in_window and i >= 139:
-            result = arbitrate(a=raw_a, b=raw_b, env=env, occupied=occupied, short_allowed=False)
-            plan_payload = None
-            if result.selected == "A" and raw_a is not None and not occupied and in_window:
-                # 下一根开盘成交：冻结距离与止损在下一根开盘时计算
-                q = dict(raw_a.detail)
-                q["strategy"] = "A"
-                q["decision_id"] = None
-                # 先创建决策以取得 ID
-                dec = make_decision(close_at, result, None, {"signal": {k: str(v) for k, v in q.items()}})
-                q["decision_id"] = dec.id
-                next_open = Decimal(tuples[i + 1][0]) / scale if i + 1 < total else Decimal(c) / scale
-                stop = next_open - Decimal(q["distance"]) / scale
-                # 风险预算按名义金额的 20% 上限，避免单位风险过大导致零数量
-                qty = _plan_quantity(next_open, stop, cash, risk_profile, market, lot_size)
-                if qty <= 0:
-                    max_qty = (cash * Decimal("0.2") / next_open / lot_size).to_integral_value(rounding=ROUND_DOWN) * lot_size
-                    qty = max_qty if max_qty > 0 else lot_size
-                plan_payload = {"quantity": qty, "entry_price": next_open, "stop_price": stop, "target_price": None, "distance": q["distance"], "boundary": q["boundary"]}
-                dec.selected_strategy = "A"
-                dec.stage = "RISK"
-                dec.reason_code = "PLAN_CREATED"
-                dec.evidence = {**dec.evidence, "plan": {k: str(v) for k, v in plan_payload.items()}}
-                pending = q
-                # 记录 plan 行
-                tp = TradePlan(
-                    id=new_id("plan"),
-                    market=market,
-                    run_id=run.id,
-                    decision_id=dec.id,
-                    instrument_id=instrument_id,
-                    strategy="A",
-                    direction="LONG",
-                    quantity=qty,
-                    entry_price=next_open,
-                    stop_price=stop,
-                    status="RESERVED",
-                    detail={k: str(v) for k, v in plan_payload.items()},
-                )
-                db.add(tp)
-                db.flush()
-                dec.plan_id = tp.id
-                q["plan_id"] = tp.id
-                plan_rows.append(tp)
-            else:
-                make_decision(close_at, result, None, {"signal": _signal_evidence(raw_a, raw_b)})
-        # 进度与心跳
-        if i % max(1, total // 20) == 0 or i == total - 1:
-            run.progress = Decimal(min(0.99, (i + 1) / total))
-            run.heartbeat_at = utcnow()
-            run.version += 1
-            emit_event(db, event_type="run.progress", market=market, resource_id=run.id, payload={"status": "RUNNING", "progress": float(run.progress)}, version=run.version)
-            db.commit()
-
-    # 收尾
-    report = build_report(run, closed_trades, cash, request, position)
-    run.result = report
-    run.status = "SUCCEEDED"
-    run.progress = Decimal(1)
-    run.finished_at = utcnow()
-    run.version += 1
-    for ev in events:
+    # 账本
+    for entry in result.ledger:
+        db.add(
+            LedgerEntry(
+                market=market,
+                run_id=run.id,
+                seq=entry["seq"],
+                entry_type=entry["entry_type"],
+                instrument_id=entry["instrument_id"],
+                currency=entry["currency"],
+                quantity=Decimal(entry["quantity"]),
+                amount=Decimal(entry["amount"]),
+                balance_after=Decimal(entry["balance_after"]),
+                detail=entry["detail"],
+            )
+        )
+    # 时间线
+    for ev in result.timeline:
         db.add(
             BacktestEvent(
                 run_id=run.id,
@@ -534,9 +399,29 @@ def execute_run(db: Session, run_id: str, *, worker_generation: int = 1) -> Run:
                 payload=ev["payload"],
             )
         )
+
+    for trade in result.trades:
+        if trade.get("decision_id") in dec_id_map:
+            trade["decision_id"] = dec_id_map[trade["decision_id"]]
+    report = build_report(run, result, request)
+    run.result = report
+    run.status = "SUCCEEDED"
+    run.progress = Decimal(1)
+    run.finished_at = utcnow()
+    run.version += 1
     emit_event(db, event_type="run.progress", market=market, resource_id=run.id, payload={"status": "SUCCEEDED", "progress": 1.0}, version=run.version)
     db.commit()
     return run
+
+
+def _strategy_mode(strategies: list[str], request: dict[str, Any]) -> str:
+    if "B_FILTERED" in strategies:
+        return "B_FILTERED"
+    if "A" in strategies and "B" in strategies:
+        return "AB"
+    if "B" in strategies:
+        return "B"
+    return "A"
 
 
 def _signal_evidence(raw_a: RawSignal | None, raw_b: RawSignal | None) -> dict[str, Any]:
@@ -553,7 +438,8 @@ def _cancel_requested(db: Session, run_id: str) -> bool:
     return bool(value)
 
 
-def build_report(run: Run, trades: list[dict[str, Any]], final_cash: Decimal, request: dict[str, Any], open_position: dict[str, Any] | None) -> dict[str, Any]:
+def build_report(run: Run, result: Any, request: dict[str, Any]) -> dict[str, Any]:
+    trades = result.trades
     initial = Decimal(request["initial_cash"])
     wins = [t for t in trades if Decimal(t["net"]) > 0]
     losses = [t for t in trades if Decimal(t["net"]) < 0]
@@ -566,22 +452,38 @@ def build_report(run: Run, trades: list[dict[str, Any]], final_cash: Decimal, re
     else:
         payoff = None
     total_net = sum((Decimal(t["net"]) for t in trades), Decimal(0))
-    equity = initial + total_net
+    # 最大回撤（基于净值曲线）
+    peak = None
+    max_dd = 0.0
+    for point in result.equity_curve:
+        eq = float(point["equity"])
+        peak = eq if peak is None else max(peak, eq)
+        if peak and peak > 0:
+            max_dd = max(max_dd, 1 - eq / peak)
+    # 原因统计
+    reason_counts: dict[str, int] = {}
+    for d in result.decisions:
+        reason_counts[d["reason_code"]] = reason_counts.get(d["reason_code"], 0) + 1
     return {
         "run_id": run.id,
         "market": run.market,
         "initial_cash": str(initial),
-        "final_cash": str(final_cash),
+        "final_cash": str(result.final_cash),
+        "final_equity": str(result.final_equity),
         "closed_trades": closed,
-        "open_position": bool(open_position),
+        "open_position": result.open_position is not None,
+        "open_position_detail": result.open_position,
         "win_rate": win_rate,
         "win_rate_note": None if win_rate is not None else "无闭合交易，不可计算",
         "payoff_ratio": payoff,
         "payoff_ratio_note": None if payoff is not None else "缺少盈利或亏损样本，不可计算",
         "total_net": str(total_net),
         "return_pct": float(total_net / initial) if initial > 0 else None,
+        "max_drawdown": max_dd,
         "trades": trades,
-        "equity_curve": [{"t": t["exit_at"], "equity": str(initial + Decimal(t["net"]))} for t in trades],
+        "equity_curve": result.equity_curve,
+        "reason_counts": reason_counts,
+        "blocked_exits": result.blocked_exits,
         "strategy": request.get("strategies", []),
         "fill_model": request.get("fill_model"),
         "disclaimer": "样例回测采用次开盘近似模型，不含真实盘口与流动性限制",

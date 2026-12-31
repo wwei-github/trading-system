@@ -440,3 +440,39 @@ def get_strategy_descriptor(
             "description": "慢周期 SMA50/200 与斜率定向；快周期 B0 均线回调后 1–5 根内收回确认，防守点外一跳止损，前高/前低限价止盈。",
         }
     raise AppError(404, "NOT_FOUND", "策略不存在", {"strategy": strategy})
+
+
+@router.get("/backtests/{run_id}/ledger")
+def backtest_ledger(
+    market: str,
+    run_id: str,
+    limit: int = Query(500, le=2000),
+    cursor: str | None = None,
+    auth: AuthContext = Depends(require_permission("view")),
+    ctx: MarketContext = Depends(get_market_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from ...models import LedgerEntry
+
+    run = _get_run(db, market, run_id)
+    stmt = select(LedgerEntry).where(LedgerEntry.market == market, LedgerEntry.run_id == run.id)
+    if cursor and cursor.isdigit():
+        stmt = stmt.where(LedgerEntry.seq > int(cursor))
+    rows = list(db.execute(stmt.order_by(LedgerEntry.seq).limit(limit)).scalars())
+    return {
+        "run_id": run.id,
+        "items": [
+            {
+                "seq": e.seq,
+                "entry_type": e.entry_type,
+                "instrument_id": e.instrument_id,
+                "currency": e.currency,
+                "quantity": str(e.quantity),
+                "amount": str(e.amount),
+                "balance_after": str(e.balance_after) if e.balance_after is not None else None,
+                "detail": e.detail,
+            }
+            for e in rows
+        ],
+        "next_cursor": str(rows[-1].seq) if len(rows) == limit else None,
+    }

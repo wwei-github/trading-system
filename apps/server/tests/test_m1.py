@@ -149,7 +149,7 @@ def test_backtest_create_run_and_report(client):
     assert selected is not None
     detail_dec = client.get(f"/api/v1/markets/cn/decisions/{selected['id']}").json()
     assert detail_dec["plan"] is not None
-    assert detail_dec["evidence"]["raw_signals"]
+    assert detail_dec["evidence"]["signal"]
 
 
 def test_backtest_warmup_and_cross_market_rejected(client):

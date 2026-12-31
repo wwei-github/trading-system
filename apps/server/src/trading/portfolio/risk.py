@@ -75,8 +75,15 @@ def preview_risk(req: RiskPreviewRequest) -> RiskPreviewResult:
         qty = (qty / req.lot_size).to_integral_value(rounding=ROUND_DOWN) * req.lot_size
         if qty <= 0:
             return RiskPreviewResult(Decimal(0), unit_risk, Decimal(0), Decimal(0), "QUANTITY_TOO_SMALL", {})
+        # 取整后按完整费用函数复算（最低佣金等非线性成本），费用过高则继续缩量
+        while qty > 0:
+            fee = max(req.min_fee, req.entry_price * qty * req.contract_multiplier * req.fee_rate)
+            if req.available_cash is None or req.entry_price * qty * req.contract_multiplier + fee <= req.available_cash:
+                break
+            qty -= req.lot_size
+        if qty <= 0:
+            return RiskPreviewResult(Decimal(0), unit_risk, Decimal(0), Decimal(0), "QUANTITY_TOO_SMALL", {})
         total_risk = unit_risk * qty
-        fee = max(req.min_fee, req.entry_price * qty * req.contract_multiplier * req.fee_rate)
         if req.group_risk_limit is not None and req.group_risk_used + total_risk > req.group_risk_limit:
             return RiskPreviewResult(Decimal(0), unit_risk, Decimal(0), Decimal(0), "BATCH_LIMIT", {})
         return RiskPreviewResult(

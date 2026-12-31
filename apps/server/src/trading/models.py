@@ -398,3 +398,57 @@ class Job(Base, TimestampMixin):
     generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     owner: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+
+# ============================================================
+# M2：策略版本、对照实验、账本与导出
+# ============================================================
+
+
+class BacktestGroup(Base, TimestampMixin):
+    __tablename__ = "backtest_groups"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("grp"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="CREATED")
+    request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    shared: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    run_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    owner_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class LedgerEntry(Base, TimestampMixin):
+    __tablename__ = "ledger_entries"
+    __table_args__ = (Index("ix_ledger_run", "run_id", "seq"), Index("ix_ledger_account", "account_id", "created_at"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    run_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    account_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    entry_type: Mapped[str] = mapped_column(String(30), nullable=False)  # CASH / POSITION / FEE / DIVIDEND / ADJUST
+    instrument_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    currency: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    balance_after: Mapped[Decimal | None] = mapped_column(Numeric(24, 8), nullable=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class ExportJob(Base, TimestampMixin):
+    __tablename__ = "export_jobs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("exp"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="REPORT")  # REPORT / TRADES / DECISIONS
+    run_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED")
+    filters: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    owner_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
