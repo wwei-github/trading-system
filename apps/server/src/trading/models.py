@@ -452,3 +452,187 @@ class ExportJob(Base, TimestampMixin):
     owner_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
     meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+# ============================================================
+# M3：在线行情、部署、模拟执行、持仓保护、对账、告警与审计
+# ============================================================
+
+
+class FeedConnection(Base, TimestampMixin):
+    __tablename__ = "feed_connections"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("feed"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="sample")  # sample / authorized
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="CONNECTED")  # CONNECTED / DISCONNECTED / MAINTENANCE / REPAIRING
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_final_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_quote: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    missing_ranges: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    repair_tasks: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    paused_new_positions: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pause_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Deployment(Base, TimestampMixin):
+    __tablename__ = "deployments"
+    __table_args__ = (Index("ix_deploy_account", "account_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dep"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    instruments: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    strategy_versions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    portfolio_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PAUSED")  # PAUSED / WARMING / RUNNING / BLOCKED / STOPPED
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    rollback_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    checks: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Order(Base, TimestampMixin):
+    __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("market", "client_order_id", name="uq_order_client_id"),
+        Index("ix_order_account", "account_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ord"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    deployment_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    plan_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    decision_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    strategy: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    side: Mapped[str] = mapped_column(String(10), nullable=False)  # BUY / SELL
+    order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="MARKET")
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    filled_quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    stop_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="SUBMITTING")
+    # SUBMITTING / WORKING / PARTIAL / FILLED / CANCELLED / REJECTED / UNKNOWN / EXPIRED
+    client_order_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    venue_order_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Fill(Base, TimestampMixin):
+    __tablename__ = "fills"
+    __table_args__ = (UniqueConstraint("market", "venue_fill_id", name="uq_fill_venue_id"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("fill"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    order_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    venue_fill_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    fee: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    fee_currency: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class Position(Base, TimestampMixin):
+    __tablename__ = "positions"
+    __table_args__ = (
+        UniqueConstraint("environment", "account_id", "instrument_id", name="uq_position_slot"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("pos"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="PAPER")
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    strategy: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    deployment_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    available_quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    frozen_quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    avg_cost: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False, default=Decimal(0))
+    stop_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    target_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    protection_status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")  # PENDING / ACTIVE / LOCAL_ONLY / UNAVAILABLE
+    protection_source: Mapped[str] = mapped_column(String(40), nullable=False, default="LOCAL")
+    protection_quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="OPEN")  # OPEN / EXIT_PENDING / FLAT
+    exit_blocked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    exit_block_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    exit_blocked_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_exit_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class Reconciliation(Base, TimestampMixin):
+    __tablename__ = "reconciliations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("rec"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="MATCHED")  # MATCHED / DIFF / RESOLVED
+    trigger: Mapped[str] = mapped_column(String(40), nullable=False, default="manual")
+    differences: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    snapshot_before: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    snapshot_after: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolution_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class Alert(Base, TimestampMixin):
+    __tablename__ = "alerts"
+    __table_args__ = (Index("ix_alert_active", "market", "status", "alert_key"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("alt"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    account_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    alert_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    alert_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="WARNING")  # INFO / WARNING / CRITICAL
+    resource_type: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    resource_id: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    message: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")  # ACTIVE / ACKED / RESOLVED
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    acked_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    timeline: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+
+
+class AccountLimitVersion(Base):
+    __tablename__ = "account_limit_versions"
+    __table_args__ = (UniqueConstraint("account_id", "version", name="uq_limit_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    reason: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ServiceHeartbeat(Base):
+    __tablename__ = "service_heartbeats"
+
+    service: Mapped[str] = mapped_column(String(40), primary_key=True)
+    last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    backlog: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
