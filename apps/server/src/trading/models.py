@@ -143,3 +143,258 @@ class IdempotencyRecord(Base, TimestampMixin):
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status_code: Mapped[int] = mapped_column(Integer, nullable=False)
     response_body: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
+# ============================================================
+# M1：标的、行情、导入、快照、回测与决策
+# ============================================================
+
+
+class Instrument(Base, TimestampMixin):
+    __tablename__ = "instruments"
+    __table_args__ = (
+        UniqueConstraint("market", "venue", "symbol", name="uq_instrument_market_venue_symbol"),
+        Index("ix_instrument_market_symbol", "market", "symbol"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ins"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    venue: Mapped[str] = mapped_column(String(40), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    product: Mapped[str] = mapped_column(String(30), nullable=False, default="EQUITY")  # EQUITY / SPOT
+    quote_currency: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    base_currency: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    price_tick: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("0.01"))
+    quantity_step: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("1"))
+    min_notional: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False, default=Decimal("0"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")  # ACTIVE / SUSPENDED / DELISTED
+    listed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delisted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Universe(Base, TimestampMixin):
+    __tablename__ = "universes"
+    __table_args__ = (UniqueConstraint("market", "name", name="uq_universe_market_name"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("uni"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+
+
+class UniverseMember(Base, TimestampMixin):
+    __tablename__ = "universe_members"
+    __table_args__ = (Index("ix_universe_member_time", "universe_id", "valid_from", "valid_to"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    universe_id: Mapped[str] = mapped_column(ForeignKey("universes.id", ondelete="CASCADE"), nullable=False, index=True)
+    instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False)
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ImportJob(Base, TimestampMixin):
+    __tablename__ = "import_jobs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("imp"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="BARS")
+    filename: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="UPLOADED")  # UPLOADED / VALIDATED / VALIDATION_FAILED / PUBLISHED / REJECTED
+    source: Mapped[str] = mapped_column(String(120), nullable=False, default="sample")
+    timeframe: Mapped[str] = mapped_column(String(10), nullable=False, default="1d")
+    timezone_name: Mapped[str] = mapped_column(String(40), nullable=False, default="UTC")
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    valid_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    errors: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    preview: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    instruments: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    published_dataset_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    raw_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class DatasetManifest(Base, TimestampMixin):
+    __tablename__ = "dataset_manifests"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ds"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    import_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(10), nullable=False, default="1d")
+    timezone_name: Mapped[str] = mapped_column(String(40), nullable=False, default="UTC")
+    source: Mapped[str] = mapped_column(String(120), nullable=False, default="sample")
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    instruments: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    timeframes: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    parent_dataset_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PUBLISHED")
+    meta: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Bar(Base, TimestampMixin):
+    __tablename__ = "bars"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "instrument_id", "timeframe", "close_at", "revision", name="uq_bar_key"),
+        Index("ix_bars_query", "dataset_id", "instrument_id", "timeframe", "close_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    dataset_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(10), nullable=False)
+    open_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    close_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_final: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    open: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    high: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    low: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    close: Mapped[Decimal] = mapped_column(Numeric(20, 8), nullable=False)
+    volume: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    price_scale: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+
+
+class StrategyVersion(Base, TimestampMixin):
+    __tablename__ = "strategy_versions"
+    __table_args__ = (UniqueConstraint("market", "name", "version", name="uq_strategy_version"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("sv"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    strategy: Mapped[str] = mapped_column(String(20), nullable=False)  # A / B / PORTFOLIO
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="DRAFT")  # DRAFT / FROZEN
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    checksum: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    description: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Run(Base, TimestampMixin):
+    __tablename__ = "runs"
+    __table_args__ = (Index("ix_runs_market_created", "market", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("run"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="QUEUED")
+    # QUEUED / RUNNING / SUCCEEDED / CANCEL_REQUESTED / CANCELLED / FAILED
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    progress: Mapped[float] = mapped_column(Numeric(6, 4), nullable=False, default=Decimal(0))
+    request: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    parent_run_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    group_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    dataset_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    universe_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    strategy_versions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    portfolio_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    initial_cash: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    cost_model_id: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    risk_profile_id: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    fill_model: Mapped[str] = mapped_column(String(30), nullable=False, default="NEXT_OPEN")
+    seed: Mapped[int] = mapped_column(Integer, nullable=False, default=42)
+    owner_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    owner_scope: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    worker_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Decision(Base, TimestampMixin):
+    __tablename__ = "decisions"
+    __table_args__ = (
+        Index("ix_decision_run", "run_id", "close_at"),
+        Index("ix_decision_market", "market", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("dec"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    run_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    environment: Mapped[str] = mapped_column(String(20), nullable=False, default="BACKTEST")
+    account_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    close_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    dataset_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    raw_signals: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    regime: Mapped[str] = mapped_column(String(20), nullable=False, default="WAIT")
+    selected_strategy: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    stage: Mapped[str] = mapped_column(String(24), nullable=False, default="STRATEGY")
+    reason_code: Mapped[str] = mapped_column(String(40), nullable=False, default="NO_SIGNAL")
+    plan_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    order_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class TradePlan(Base, TimestampMixin):
+    __tablename__ = "plans"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("plan"))
+    market: Mapped[str] = mapped_column(String(10), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    decision_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    strategy: Mapped[str] = mapped_column(String(10), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False, default="LONG")
+    quantity: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False, default=Decimal(0))
+    entry_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    stop_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    target_price: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="RESERVED")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class BacktestEvent(Base, TimestampMixin):
+    """回放时间线事件：逐笔保存决策、计划、成交、退出。"""
+
+    __tablename__ = "backtest_events"
+    __table_args__ = (Index("ix_backtest_events_run", "run_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)  # decision / plan / fill / exit / mark
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class Job(Base, TimestampMixin):
+    __tablename__ = "jobs"
+    __table_args__ = (Index("ix_jobs_status", "status", "lease_until"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("job"))
+    kind: Mapped[str] = mapped_column(String(30), nullable=False, default="BACKTEST")
+    market: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    resource_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    owner: Mapped[str | None] = mapped_column(String(80), nullable=True)

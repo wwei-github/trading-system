@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .api.routers import auth, health, market
+from .api.routers import auth, backtests, data, health, market
 from .config import get_settings
 from .db import dispose_engine
 from .errors import (
@@ -60,6 +60,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(market.router)
+    app.include_router(data.router)
+    app.include_router(backtests.router)
     return app
 
 
