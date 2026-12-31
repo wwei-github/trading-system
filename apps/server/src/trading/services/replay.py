@@ -155,7 +155,7 @@ class ReplayEngine:
     def _in_window(self, close_at: datetime) -> bool:
         if self.cfg.start_at and close_at < self.cfg.start_at:
             return False
-        if self.cfg.end_at and close_at > self.cfg.end_at:
+        if self.cfg.end_at and close_at >= self.cfg.end_at:
             return False
         return True
 
@@ -294,13 +294,19 @@ class ReplayEngine:
             o, h, l, c = bar
             bar_row = self.bars[i]
             close_at = bar_row.close_at
+            # 评价窗口右开：到达终点即停止推进，避免窗口外交易计入本窗口
+            if self.cfg.end_at and close_at >= self.cfg.end_at:
+                break
             self._mark_price = Decimal(c) / SCALE
 
             # 1. 开盘：执行待入场计划
             if self.pending is not None:
                 q, self.pending = self.pending, None
-                e = o + q["d"] * self.cfg.slippage_ticks
-                plan = strategy_a.enter(q, o, e) if q["strategy"] == "A" else strategy_b.enter(q, o, e)
+                if self.cfg.end_at and close_at > self.cfg.end_at:
+                    self._event("rejected", {"reason": "WINDOW_END", "signal_at": q.get("signal_at")}, close_at)
+                    q = None
+                e = o + q["d"] * self.cfg.slippage_ticks if q is not None else 0
+                plan = None if q is None else (strategy_a.enter(q, o, e) if q["strategy"] == "A" else strategy_b.enter(q, o, e))
                 if plan is not None and plan["stop"] > self.cfg.slippage_ticks:
                     price = Decimal(e) / SCALE
                     stop = Decimal(plan["stop"]) / SCALE
@@ -334,9 +340,40 @@ class ReplayEngine:
                 if fill is None:
                     if pos.strategy == "B":
                         # 仅用可见数据
+                        prev_stop = kernel["stop"]
+                        prev_active = kernel.get("active", False)
                         strategy_b.manage(self.tuples[: i + 1], kernel)
                         pos.stop = kernel["stop"]
                         pos.active = kernel.get("active", pos.active)
+                        # F34：移损只收紧且次根生效；保护生效时间可见
+                        if not prev_active and kernel.get("active"):
+                            self._event(
+                                "protection_active",
+                                {
+                                    "strategy": "B",
+                                    "mode": self.cfg.b_mode,
+                                    "stop": str(Decimal(kernel["stop"]) / SCALE),
+                                    "effective_at": close_at.isoformat(),
+                                    "swing_center": kernel.get("swing"),
+                                },
+                                close_at,
+                            )
+                        if kernel["stop"] != prev_stop:
+                            tightened = (kernel["stop"] - prev_stop) * (1 if kernel.get("d", 1) > 0 else -1) > 0
+                            self._event(
+                                "stop_moved",
+                                {
+                                    "strategy": "B",
+                                    "from": str(Decimal(prev_stop) / SCALE),
+                                    "to": str(Decimal(kernel["stop"]) / SCALE),
+                                    "tightened_only": bool(tightened),
+                                    "swing_center": kernel.get("swing"),
+                                    "confirmed_at": close_at.isoformat(),
+                                    "effective_from_bar": i + 1,
+                                    "effective_at": self.bars[i + 1].close_at.isoformat() if i + 1 < total else None,
+                                },
+                                close_at,
+                            )
                     else:
                         strategy_a.manage(self.tuples[: i + 1], kernel)
                     if kernel.get("exit"):
@@ -393,6 +430,32 @@ class ReplayEngine:
                 selected = result.selected
                 reason = result.reason_code
                 stage = result.stage
+                if raw_b is not None:
+                    b_detail = raw_b.detail
+                    confirm_at = close_at
+                    swing_center_bar = b_detail.get("r", b_detail.get("u", b_detail.get("a", b_detail.get("k"))))
+                    if swing_center_bar is not None and isinstance(swing_center_bar, int) and 0 <= swing_center_bar < len(self.bars):
+                        swing_center_at = self.bars[swing_center_bar].close_at.isoformat()
+                    else:
+                        swing_center_at = None
+                    self._event(
+                        "b_signal",
+                        {
+                            "branch": self.cfg.b_branch,
+                            "mode": self.cfg.b_mode,
+                            "direction": raw_b.direction,
+                            "stage": b_detail.get("stage"),
+                            "swing_center": swing_center_bar,
+                            "swing_center_at": swing_center_at,
+                            "confirmed_at": confirm_at.isoformat(),
+                            "confirm_bar": i,
+                            "protection_at_entry": b_detail.get("initial") is not None,
+                            "initial_stop": str(Decimal(b_detail["initial"]) / SCALE) if b_detail.get("initial") is not None else None,
+                            "target": str(Decimal(b_detail["target"]) / SCALE) if b_detail.get("target") is not None else None,
+                            "experiment_only": self.cfg.strategy_mode != "B" and (self.cfg.b_branch != "B0" or self.cfg.b_mode != "fixed"),
+                        },
+                        close_at,
+                    )
                 if selected is not None:
                     src = raw_a if selected == "A" else raw_b
                     assert src is not None
@@ -417,6 +480,8 @@ class ReplayEngine:
                             "target_price": str(Decimal(src.detail["target"]) / SCALE),
                             "branch": self.cfg.b_branch,
                             "mode": self.cfg.b_mode,
+                            "swing_center": src.detail.get("r", src.detail.get("u", src.detail.get("a", src.detail.get("k")))),
+                            "confirmed_at": close_at.isoformat(),
                         }
                         pending_q = dict(src.detail, strategy="B", decision_id=dec_id, signal_at=i, plan_id=f"plan_{dec_id}", mode=self.cfg.b_mode)
                         self.pending = pending_q

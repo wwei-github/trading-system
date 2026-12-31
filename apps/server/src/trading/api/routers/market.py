@@ -78,46 +78,6 @@ def list_accounts(
     return [account_out(a) for a in authorized_accounts(db, auth, market)]
 
 
-class PreferencePayload(BaseModel):
-    payload: dict[str, Any] = Field(default_factory=dict)
-
-
-@router.get("/preferences")
-def get_preferences(
-    market: str,
-    auth: AuthContext = Depends(require_auth),
-    ctx: MarketContext = Depends(get_market_context),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    pref = db.execute(
-        select(UserPreference).where(UserPreference.user_id == auth.user.id, UserPreference.market == market)
-    ).scalar_one_or_none()
-    if pref is None:
-        return {"market": market, "payload": {}, "version": 0}
-    return {"market": market, "payload": pref.payload, "version": pref.version}
-
-
-@router.put("/preferences")
-def put_preferences(
-    market: str,
-    body: PreferencePayload,
-    auth: AuthContext = Depends(require_csrf),
-    ctx: MarketContext = Depends(get_market_context),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    pref = db.execute(
-        select(UserPreference).where(UserPreference.user_id == auth.user.id, UserPreference.market == market)
-    ).scalar_one_or_none()
-    if pref is None:
-        pref = UserPreference(user_id=auth.user.id, market=market, payload=body.payload, version=1)
-        db.add(pref)
-    else:
-        pref.payload = body.payload
-        pref.version += 1
-    db.flush()
-    return {"market": market, "payload": pref.payload, "version": pref.version}
-
-
 @router.get("/snapshot")
 def snapshot(
     market: str,

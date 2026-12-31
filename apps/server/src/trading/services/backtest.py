@@ -174,6 +174,28 @@ def validate_request(db: Session, market: str, payload: dict[str, Any]) -> dict[
     b_branch = payload.get("b_branch") or b_params.get("branch") or "B0"
     if b_branch not in ("B0", "B1", "B2", "B3") or b_mode not in ("fixed", "trail"):
         raise AppError(422, "INVALID_B_CONFIG", "B 的分支或退出方式不合法")
+    # 单次运行只启用一个分支与一种退出；实验配置不参与正式组合裁决
+    if "A" in strategies and "B" in strategies and (b_branch != "B0" or b_mode != "fixed"):
+        raise AppError(422, "EXPERIMENT_CONFIG_NOT_ALLOWED", "正式组合 A+B 固定使用 B0 与 fixed，分支/退出实验请单独运行 B", {"b_branch": b_branch, "b_mode": b_mode})
+    # 成本假设（F35 成本敏感性）：显式覆盖默认成本模型
+    cost = dict(DEFAULT_COSTS[market])
+    supplied_cost = payload.get("cost_assumptions")
+    if supplied_cost:
+        if not isinstance(supplied_cost, dict):
+            raise AppError(422, "INVALID_COST_ASSUMPTIONS", "成本假设格式非法")
+        for key in ("fee_rate", "min_fee", "slippage"):
+            if key in supplied_cost and supplied_cost[key] is not None:
+                try:
+                    value = Decimal(str(supplied_cost[key]))
+                except Exception:
+                    raise AppError(422, "INVALID_COST_ASSUMPTIONS", f"成本假设 {key} 非法")
+                if value < 0:
+                    raise AppError(422, "INVALID_COST_ASSUMPTIONS", f"成本假设 {key} 不能为负数")
+                if key == "fee_rate" and value >= 1:
+                    raise AppError(422, "INVALID_COST_ASSUMPTIONS", "费率必须小于 1")
+                cost[key] = str(value)
+    cost_assumptions = {"fee_rate": cost["fee_rate"], "min_fee": cost["min_fee"], "slippage": cost["slippage"], "currency": cost.get("currency", "CNY")}
+    cost_model_id = payload.get("cost_model_id") or f"{market}_default_cost"
     return {
         "market": market,
         "dataset_id": ds.id,
@@ -184,7 +206,10 @@ def validate_request(db: Session, market: str, payload: dict[str, Any]) -> dict[
         "start_at": start_at.isoformat() if start_at else None,
         "end_exclusive": end_exclusive.isoformat() if end_exclusive else None,
         "initial_cash": str(cash),
-        "cost_model_id": payload.get("cost_model_id") or f"{market}_default_cost",
+        "cost_model_id": cost_model_id,
+        "cost_assumptions": cost_assumptions,
+        "cost_scenario": payload.get("cost_scenario"),
+        "window_name": payload.get("window_name"),
         "risk_profile_id": payload.get("risk_profile_id") or "demo_risk_v1",
         "fill_model": fill_model,
         "seed": int(payload.get("seed", 42)),
@@ -227,6 +252,11 @@ def create_run(db: Session, *, market: str, payload: dict[str, Any], user_id: st
             "strategy_versions": normalized["strategy_versions"],
             "portfolio_version": normalized["portfolio_version"],
             "cost_model_id": normalized["cost_model_id"],
+            "cost_assumptions": normalized.get("cost_assumptions"),
+            "cost_scenario": normalized.get("cost_scenario"),
+            "window_name": normalized.get("window_name"),
+            "start_at": normalized.get("start_at"),
+            "end_exclusive": normalized.get("end_exclusive"),
             "risk_profile_id": normalized["risk_profile_id"],
             "seed": normalized["seed"],
             "code_version": "0.1.0",
@@ -299,7 +329,7 @@ def execute_run(db: Session, run_id: str, *, worker_generation: int = 1) -> Run:
     if fast_tf and fast_tf != slow_tf:
         fast_bars = load_bars(db, dataset_id=request["dataset_id"], instrument_id=instrument_id, timeframe=fast_tf)
     inst = db.get(Instrument, instrument_id)
-    cost = DEFAULT_COSTS[market]
+    cost = request.get("cost_assumptions") or DEFAULT_COSTS[market]
     strategy_mode = _strategy_mode(strategies, request)
     cfg = ReplayConfig(
         market=market,
@@ -403,7 +433,12 @@ def execute_run(db: Session, run_id: str, *, worker_generation: int = 1) -> Run:
     for trade in result.trades:
         if trade.get("decision_id") in dec_id_map:
             trade["decision_id"] = dec_id_map[trade["decision_id"]]
-    report = build_report(run, result, request)
+    bars_in_window = sum(
+        1
+        for b in bars
+        if (run.start_at is None or b.close_at >= run.start_at) and (run.end_at is None or b.close_at < run.end_at)
+    )
+    report = build_report(run, result, request, bars_in_window=bars_in_window)
     run.result = report
     run.status = "SUCCEEDED"
     run.progress = Decimal(1)
@@ -438,7 +473,7 @@ def _cancel_requested(db: Session, run_id: str) -> bool:
     return bool(value)
 
 
-def build_report(run: Run, result: Any, request: dict[str, Any]) -> dict[str, Any]:
+def build_report(run: Run, result: Any, request: dict[str, Any], *, bars_in_window: int | None = None) -> dict[str, Any]:
     trades = result.trades
     initial = Decimal(request["initial_cash"])
     wins = [t for t in trades if Decimal(t["net"]) > 0]
@@ -486,6 +521,14 @@ def build_report(run: Run, result: Any, request: dict[str, Any]) -> dict[str, An
         "blocked_exits": result.blocked_exits,
         "strategy": request.get("strategies", []),
         "fill_model": request.get("fill_model"),
+        "cost_assumptions": request.get("cost_assumptions") or DEFAULT_COSTS.get(run.market),
+        "cost_model_id": request.get("cost_model_id"),
+        "cost_scenario": request.get("cost_scenario"),
+        "window_name": request.get("window_name"),
+        "window": {"start_at": request.get("start_at"), "end_exclusive": request.get("end_exclusive")},
+        "sample_bars": bars_in_window if bars_in_window is not None else request.get("bar_count"),
+        "b_branch": request.get("b_branch"),
+        "b_mode": request.get("b_mode"),
         "disclaimer": "样例回测采用次开盘近似模型，不含真实盘口与流动性限制",
     }
 

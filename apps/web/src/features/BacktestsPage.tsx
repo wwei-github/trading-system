@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, Empty, Field, Input, Select, Skeleton, Tabs } from "@/components/ui/primitives";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { EquityChart } from "@/components/charts/PriceChart";
+import { BBranchControls, SensitivityPanel, timelineSummary } from "@/features/ResearchPanels";
 
 interface Dataset {
   id: string;
@@ -223,11 +224,16 @@ export function BacktestsPage() {
             { value: "new", label: "新建回测" },
             { value: "data", label: "数据管理" },
             { value: "runs", label: "任务列表" },
+            { value: "research", label: "样本外与成本敏感性" },
           ]}
         />
       </div>
 
       {tab === "data" && <DataPanel market={market} datasets={datasets} onChanged={() => qc.invalidateQueries({ queryKey: datasetsKey })} />}
+
+      {tab === "research" && (
+        <SensitivityPanel datasets={datasets} instruments={instrumentsQuery.data?.items ?? []} />
+      )}
 
       {tab === "runs" && (
         <Card>
@@ -335,22 +341,21 @@ export function BacktestsPage() {
                     </div>
                   </Field>
                   {strategies.includes("B") && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <Field label="B 分支">
-                        <Select value={bBranch} onChange={(e) => setBBranch(e.target.value)}>
-                          {["B0", "B1", "B2", "B3"].map((b) => (
-                            <option key={b} value={b}>
-                              {b}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-                      <Field label="B 退出方式">
-                        <Select value={bMode} onChange={(e) => setBMode(e.target.value)}>
-                          <option value="fixed">fixed 前高止盈</option>
-                          <option value="trail">trail 跟踪止损</option>
-                        </Select>
-                      </Field>
+                    <div className="flex flex-col gap-1">
+                      <BBranchControls
+                        branch={bBranch}
+                        mode={bMode}
+                        disabled={strategies.includes("A")}
+                        onChange={({ branch, mode }) => {
+                          setBBranch(branch);
+                          setBMode(mode);
+                        }}
+                      />
+                      <p className="text-xs text-[var(--muted-fg)]">
+                        {strategies.includes("A")
+                          ? "正式组合 A+B 固定使用 B0 与 fixed；分支/退出实验请单独选择 B。"
+                          : "单次运行只启用一个分支和一种退出；实验配置不参与正式组合裁决。"}
+                      </p>
                     </div>
                   )}
                   <div className="grid grid-cols-2 gap-2">
@@ -506,7 +511,7 @@ export function BacktestsPage() {
                           <TableCell className="text-xs">{e.kind}</TableCell>
                           <TableCell className="num text-xs">{e.occurred_at ? formatTime(e.occurred_at, config.timezone) : "—"}</TableCell>
                           <TableCell className="max-w-xl truncate text-xs" title={JSON.stringify(e.payload)}>
-                            {e.kind === "decision" ? `${e.payload.reason_code}${e.payload.selected_strategy ? " · " + e.payload.selected_strategy : ""}` : e.kind === "fill" ? `${e.payload.side} ${e.payload.quantity} @ ${e.payload.price}` : JSON.stringify(e.payload)}
+                            {timelineSummary(e)}
                           </TableCell>
                         </TableRow>
                       ))}

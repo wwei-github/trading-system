@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, Empty, Input, Select, Sheet, Skeleton } from "@/components/ui/primitives";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PriceChart } from "@/components/charts/PriceChart";
+import { RecentViewsPanel, WatchlistPanel, ColumnSettingsPanel } from "@/features/WatchlistPanel";
 
 interface Instrument {
   id: string;
@@ -81,6 +82,7 @@ export function SignalsPage() {
     queryKey: instrumentsKey,
     queryFn: () => apiRequest(`${marketPrefix(market)}/instruments?query=${encodeURIComponent(query)}`, { environment, accountId }),
   });
+  const [showPersonal, setShowPersonal] = React.useState(false);
   const datasetsQuery = useQuery<{ items: Dataset[] }>({
     queryKey: useScopedQueryKey("datasets"),
     queryFn: () => apiRequest(`${marketPrefix(market)}/datasets`, { environment, accountId }),
@@ -89,6 +91,12 @@ export function SignalsPage() {
   const activeDataset = datasets.find((d) => d.id === datasetId) ?? datasets[0];
   const instruments = instrumentsQuery.data?.items ?? [];
   const activeInstrument = instruments.find((i) => i.id === instrumentId) ?? instruments[0];
+
+  // 记录最近浏览（F33）
+  React.useEffect(() => {
+    if (!activeInstrument) return;
+    apiRequest(`${marketPrefix(market)}/recent-views`, { method: "POST", body: { instrument_id: activeInstrument.id }, environment, accountId }).catch(() => {});
+  }, [activeInstrument?.id, market, environment, accountId]);
 
   React.useEffect(() => {
     if (activeDataset && !datasetId) {
@@ -217,7 +225,33 @@ export function SignalsPage() {
             </option>
           ))}
         </Select>
+        <Button size="sm" variant="outline" onClick={() => setShowPersonal((v) => !v)}>
+          {showPersonal ? "收起自选与列设置" : "自选与列设置"}
+        </Button>
       </div>
+
+      {showPersonal && (
+        <div className="grid gap-3 lg:grid-cols-2">
+          <div className="flex flex-col gap-3">
+            <WatchlistPanel
+              activeInstrumentId={activeInstrument?.id ?? null}
+              onSelect={(id) => {
+                const next = new URLSearchParams(searchParams);
+                next.set("instrument_id", id);
+                setSearchParams(next);
+              }}
+            />
+            <RecentViewsPanel
+              onSelect={(id) => {
+                const next = new URLSearchParams(searchParams);
+                next.set("instrument_id", id);
+                setSearchParams(next);
+              }}
+            />
+          </div>
+          <ColumnSettingsPanel />
+        </div>
+      )}
 
       {activeDataset && activeInstrument && (
         <Card>

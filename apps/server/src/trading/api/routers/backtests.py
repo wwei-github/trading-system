@@ -47,6 +47,9 @@ class BacktestRequest(BaseModel):
     portfolio_version: str | None = None
     b_branch: str = "B0"
     b_mode: str = "fixed"
+    cost_assumptions: dict[str, Any] | None = None
+    cost_scenario: str | None = None
+    window_name: str | None = None
 
 
 class RunOut(BaseModel):

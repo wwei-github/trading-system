@@ -32,6 +32,7 @@ class GroupRequest(BaseModel):
     seed: int = 42
     variants: list[dict[str, Any]] | None = None
     windows: list[dict[str, Any]] | None = None  # F35 样本外与成本敏感性
+    cost_scenarios: list[dict[str, Any]] | None = None  # F35 成本情景
 
 
 @router.post("/backtest-groups")
@@ -44,30 +45,8 @@ def create_group(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     data = payload.model_dump()
-    # 样本外窗口：禁止重叠
-    windows = data.get("windows")
-    if windows:
-        spans = []
-        for w in windows:
-            s = _parse(w.get("start_at"))
-            e = _parse(w.get("end_exclusive") or w.get("end_at"))
-            if s is None or e is None or e <= s:
-                raise AppError(422, "INVALID_WINDOW", "时间窗口不合法")
-            spans.append((s, e))
-        spans.sort()
-        for (s1, e1), (s2, e2) in zip(spans, spans[1:]):
-            if s2 < e1:
-                raise AppError(422, "WINDOW_OVERLAP", "研究期、验证期与样本外窗口不能重叠")
-        if data.get("variants") is None:
-            base = {k: v for k, v in data.items() if k not in ("windows",)}
-            variants = []
-            for i, w in enumerate(windows):
-                for name, strategies in (("A", ["A"]), ("B", ["B"]), ("A+B", ["A", "B"])):
-                    v = {**base, "name": f"{w.get('name', f'w{i}')}·{name}", "strategies": strategies, "start_at": w.get("start_at"), "end_exclusive": w.get("end_exclusive") or w.get("end_at")}
-                    variants.append(v)
-            data["variants"] = variants
     group = group_service.create_group(db, market=market, payload=data, user_id=auth.user.id)
-    audit(db, actor_id=auth.user.id, actor_name=auth.user.username, action="backtest_group.created", resource_type="backtest_group", resource_id=group.id, market=market, request_id=getattr(request.state, "request_id", ""), after={"run_ids": group.run_ids})
+    audit(db, actor_id=auth.user.id, actor_name=auth.user.username, action="backtest_group.created", resource_type="backtest_group", resource_id=group.id, market=market, request_id=getattr(request.state, "request_id", ""), after={"run_ids": group.run_ids, "fingerprint": (group.manifest or {}).get("request_fingerprint")})
     db.flush()
     return group_service.group_out(db, group)
 
@@ -84,6 +63,22 @@ def _parse(value: Any):
         text = text[:-1] + "+00:00"
     dt = datetime.fromisoformat(text)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+@router.get("/backtest-groups")
+def list_groups(
+    market: str,
+    limit: int = 50,
+    auth: AuthContext = Depends(require_permission("view")),
+    ctx: MarketContext = Depends(get_market_context),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    rows = list(
+        db.execute(
+            select(BacktestGroup).where(BacktestGroup.market == market).order_by(BacktestGroup.created_at.desc()).limit(min(max(limit, 1), 200))
+        ).scalars()
+    )
+    return {"items": [group_service.group_out(db, g) for g in rows], "next_cursor": None}
 
 
 @router.get("/backtest-groups/{group_id}")

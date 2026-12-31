@@ -417,6 +417,10 @@ class BacktestGroup(Base, TimestampMixin):
     run_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     owner_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # F35：窗口与成本情景、清单摘要
+    windows: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    cost_scenarios: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class LedgerEntry(Base, TimestampMixin):
@@ -636,3 +640,37 @@ class ServiceHeartbeat(Base):
     last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     backlog: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+# ============================================================
+# M4：自选、最近浏览、样本外与成本敏感性（F33–F35）
+# ============================================================
+
+
+class Watchlist(Base, TimestampMixin):
+    __tablename__ = "watchlists"
+    __table_args__ = (
+        UniqueConstraint("user_id", "market", "name", name="uq_watchlist_user_market_name"),
+        Index("ix_watchlist_scope", "user_id", "market"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("wl"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    market: Mapped[str] = mapped_column(String(10), nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False, default="默认自选")
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+
+class RecentView(Base, TimestampMixin):
+    __tablename__ = "recent_views"
+    __table_args__ = (
+        UniqueConstraint("user_id", "market", "instrument_id", name="uq_recent_user_market_instrument"),
+        Index("ix_recent_scope", "user_id", "market", "viewed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    market: Mapped[str] = mapped_column(String(10), nullable=False)
+    instrument_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
