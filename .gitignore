@@ -1,0 +1,166 @@
+# ============================================================
+# Claude Code / AI 工具本地配置
+# ============================================================
+.claude/
+.claude.local.md
+CLAUDE.local.md
+
+# ============================================================
+# 操作系统
+# ============================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ============================================================
+# 编辑器 / IDE
+# ============================================================
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+*.iml
+.history/
+*.code-workspace
+
+# ============================================================
+# 环境变量与密钥（切勿提交）
+# ============================================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+secrets.*
+credentials.json
+*token*.json
+
+# ============================================================
+# Node.js / 前端
+# ============================================================
+node_modules/
+dist/
+build/
+out/
+.next/
+.nuxt/
+.vite/
+.cache/
+.parcel-cache/
+.eslintcache
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+.yarn/
+*.local
+
+# ============================================================
+# Python / 后端
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+env/
+ENV/
+.python-version
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.nox/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+htmlcov/
+.coverage
+.coverage.*
+.cache/
+profile_default/
+ipython_config.py
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# ============================================================
+# 数据库 / 数据文件（运行时生成）
+# ============================================================
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+data/
+logs/
+log/
+*.log
+
+# 回测 / 行情缓存（按需保留目录占位文件）
+*.parquet
+*.feather
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+cache/
+tmp/
+temp/
+
+# ============================================================
+# Docker / 部署
+# ============================================================
+.docker/
+docker-compose.override.yml
+*.tar
+*.tar.gz
+
+# ============================================================
+# 测试与构建产物
+# ============================================================
+.coverage
+coverage.xml
+test-results/
+playwright-report/
+cypress/screenshots/
+cypress/videos/
+
+# ============================================================
+# 其他
+# ============================================================
+*.bak
+*.orig
+*.tmp
